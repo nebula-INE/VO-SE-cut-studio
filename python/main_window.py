@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from preview import PreviewPanel
 from beat_analysis import BeatAnalysisResult, analyze_audio_file
+from audio_reactive import audio_reactive_preset_config, analyze_audio_file as analyze_audio_reactive_file
 from runtime_paths import find_runtime_file
 from project_model import ProjectDocument, ProjectError
 from script_editor import ScriptEditorPanel, ScriptModel
@@ -329,6 +330,8 @@ class _TimelineFullVideoExportTask(QRunnable):
         subtitle_texts: dict[str, str] | None = None,
         subtitle_colors: dict[str, str] | None = None,
         vrm_frame_renderer=None,
+        audio_reactive_config: dict | None = None,
+        beat_grid: dict | None = None,
     ) -> None:
         super().__init__()
         self.timeline_payload = timeline_payload
@@ -338,6 +341,8 @@ class _TimelineFullVideoExportTask(QRunnable):
         self.subtitle_texts = dict(subtitle_texts or {})
         self.subtitle_colors = dict(subtitle_colors or {})
         self.vrm_frame_renderer = vrm_frame_renderer
+        self.audio_reactive_config = dict(audio_reactive_config or {})
+        self.beat_grid = dict(beat_grid or {})
         self.signals = _TimelineAudioRenderSignals()
 
     def run(self) -> None:
@@ -355,6 +360,21 @@ class _TimelineFullVideoExportTask(QRunnable):
                 + [clip.end for clip in audio_clips]
             )
             with tempfile.TemporaryDirectory(prefix="aural-timeline-video-") as work_dir:
+                audio_path = Path(work_dir) / "timeline_audio.wav" if audio_clips else None
+                audio_result = None
+                audio_reactive_analysis = None
+                if audio_clips and self.audio_reactive_config.get("enabled", False):
+                    audio_result = render_timeline_audio(
+                        model,
+                        lambda clip: self.asset_paths[clip.id],
+                        audio_path,
+                        duration_seconds=duration,
+                        ffmpeg_path=self.ffmpeg_path,
+                    )
+                    audio_reactive_analysis = analyze_audio_reactive_file(
+                        audio_result.output_path,
+                        frame_rate=model.frame_rate,
+                    )
                 silent_video_path = (
                     Path(work_dir) / "timeline_video.mp4"
                     if audio_clips else Path(self.output_path)
@@ -370,18 +390,21 @@ class _TimelineFullVideoExportTask(QRunnable):
                     motion_clips=motion_clips,
                     voice_clips=audio_clips,
                     vrm_frame_renderer=self.vrm_frame_renderer,
+                    audio_reactive_config=self.audio_reactive_config,
+                    audio_reactive_analysis=audio_reactive_analysis,
+                    beat_grid=self.beat_grid,
                 )
                 clipped_sample_count = 0
                 peak_level = 0.0
                 if audio_clips:
-                    audio_path = Path(work_dir) / "timeline_audio.wav"
-                    audio_result = render_timeline_audio(
-                        model,
-                        lambda clip: self.asset_paths[clip.id],
-                        audio_path,
-                        duration_seconds=duration,
-                        ffmpeg_path=self.ffmpeg_path,
-                    )
+                    if audio_result is None:
+                        audio_result = render_timeline_audio(
+                            model,
+                            lambda clip: self.asset_paths[clip.id],
+                            audio_path,
+                            duration_seconds=duration,
+                            ffmpeg_path=self.ffmpeg_path,
+                        )
                     mux_audio_into_video(
                         video_result.output_path,
                         audio_result.output_path,
@@ -596,6 +619,8 @@ class MainWindow(QMainWindow):
         timeline_menu.addSeparator()
         analyze_bpm_action = timeline_menu.addAction("選択音声のBPM・拍位置を解析...")
         analyze_bpm_action.triggered.connect(self.analyze_selected_audio_bpm)
+        reactive_action = timeline_menu.addAction("音声リアクティブ演出を設定...")
+        reactive_action.triggered.connect(self.configure_audio_reactive_effects)
         timeline_menu.addSeparator()
         self._export_audio_mix_action = timeline_menu.addAction("音声ミックスをWAVに書き出す...")
         self._export_audio_mix_action.triggered.connect(self.export_timeline_audio_mix)
@@ -1133,6 +1158,37 @@ class MainWindow(QMainWindow):
         if not candidates:
             return None
         return max(candidates, key=lambda clip: (clip.start, clip.id))
+
+    def configure_audio_reactive_effects(self) -> None:
+        """Choose a saved intensity preset for audio-reactive MP4 effects."""
+        current = self._project.settings.get("audio_reactive", {})
+        current_preset = (
+            str(current.get("preset", "off"))
+            if isinstance(current, dict) else "off"
+        )
+        labels = ["無効", "控えめ", "標準", "強め"]
+        presets = ["off", "subtle", "balanced", "intense"]
+        current_index = presets.index(current_preset) if current_preset in presets else 0
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "音声リアクティブ演出",
+            "MP4書き出し時の演出強度:",
+            labels,
+            current_index,
+            False,
+        )
+        if not accepted:
+            return
+        preset = presets[labels.index(selected)]
+        self._project.settings["audio_reactive"] = {"preset": preset}
+        self._mark_project_dirty()
+        display = {
+            "off": "無効", "subtle": "控えめ", "balanced": "標準", "intense": "強め"
+        }[preset]
+        self.statusBar().showMessage(
+            f"音声リアクティブ演出を「{display}」に設定しました。設定はプロジェクトに保存されます。",
+            6000,
+        )
 
     def analyze_selected_audio_bpm(self) -> None:
         """Analyze the selected timeline audio clip and create its beat grid."""
@@ -1969,6 +2025,14 @@ class MainWindow(QMainWindow):
                 if _VRM_VIEWER_AVAILABLE and self.preview_3d_dock is not None
                 else None
             ),
+            audio_reactive_config=audio_reactive_preset_config(
+                str(
+                    self._project.settings.get("audio_reactive", {}).get("preset", "off")
+                    if isinstance(self._project.settings.get("audio_reactive", {}), dict)
+                    else "off"
+                )
+            ),
+            beat_grid=self.timeline_panel.beat_grid_config,
         )
         task.signals.finished.connect(self._on_timeline_full_video_export_finished)
         task.signals.failed.connect(self._on_timeline_full_video_export_failed)

@@ -295,3 +295,110 @@ def test_timeline_undo_redo_restores_edits_without_replacing_model_object(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+
+def test_multi_selection_keyboard_nudge_moves_all_selected_clips(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 1.0, start=1.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=3.0, asset_id="second")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selection({first.id, second.id}, first.id)
+
+    event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+    editor.canvas.keyPressEvent(event)
+
+    assert first.start == pytest.approx(1.0 + 1.0 / 30.0)
+    assert second.start == pytest.approx(3.0 + 1.0 / 30.0)
+    assert len(editor.canvas.selected_clip_ids) == 2
+    assert not editor.split_button.isEnabled()
+    assert editor.delete_button.isEnabled()
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_multi_delete_skips_locked_tracks_and_undo_restores_removable_clips(qapp):
+    model = TimelineModel.create_default()
+    video = next(item for item in model.tracks if item.kind == "video")
+    audio = next(item for item in model.tracks if item.kind == "audio")
+    locked = model.add_clip(video.id, "video", "locked", 1.0, asset_id="locked")
+    unlocked = model.add_clip(audio.id, "audio", "unlocked", 1.0, asset_id="unlocked")
+    video.locked = True
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selection({locked.id, unlocked.id}, unlocked.id)
+
+    editor.delete_selected()
+
+    assert model.get_clip(locked.id) is not None
+    assert model.get_clip(unlocked.id) is None
+    editor.undo()
+    assert model.get_clip(unlocked.id) is not None
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_ripple_delete_button_shifts_following_clip_and_undo_restores_it(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    removed = model.add_clip(track.id, "video", "removed", 2.0, start=1.0, asset_id="removed")
+    following = model.add_clip(track.id, "video", "following", 1.0, start=5.0, asset_id="following")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selected_clip(removed.id)
+
+    editor.ripple_delete_selected()
+
+    assert model.get_clip(removed.id) is None
+    assert model.get_clip(following.id).start == pytest.approx(3.0)
+    editor.undo()
+    assert model.get_clip(removed.id) is not None
+    assert model.get_clip(following.id).start == pytest.approx(5.0)
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_track_lock_toggles_from_selected_track_and_is_undoable(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    editor = TimelineEditorWidget(model)
+    editor.canvas.selected_track_id = track.id
+    editor._on_track_selection_changed(track.id)
+
+    editor.toggle_selected_track_lock()
+    assert track.locked
+    assert editor.track_lock_button.text() == "トラックをロック解除"
+
+    editor.undo()
+    assert not track.locked
+    editor.redo()
+    assert track.locked
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_ripple_trim_shifts_following_clips_and_is_undoable(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    current = model.add_clip(track.id, "video", "current", 2.0, start=1.0, asset_id="current")
+    following = model.add_clip(track.id, "video", "following", 1.0, start=3.0, asset_id="following")
+    editor = TimelineEditorWidget(model)
+    editor.ripple_edit_checkbox.setChecked(True)
+    editor.canvas._drag_clip_id = current.id
+    editor.canvas._original_duration = current.duration
+    editor.canvas._ripple_originals = {following.id: following.start}
+
+    editor.canvas._apply_ripple_trim(current.id, 1.5)
+    editor.changed.emit()
+
+    assert current.duration == pytest.approx(1.5)
+    assert following.start == pytest.approx(2.5)
+    editor.undo()
+    assert current.duration == pytest.approx(2.0)
+    assert following.start == pytest.approx(3.0)
+
+    editor.close()
+    editor.deleteLater()

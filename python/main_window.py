@@ -1448,7 +1448,11 @@ class MainWindow(QMainWindow):
             )
         else:
             self.statusBar().showMessage("自動リップシンクの音声解析が完了しました", 4000)
-        self._update_timeline_lipsync(self.timeline_panel.playhead_seconds)
+        current_position = self.timeline_panel.playhead_seconds
+        self._update_timeline_lipsync(current_position)
+        # A paused playhead also needs the newly analyzed mouth pose immediately;
+        # normal playback will continue to refresh both previews on each tick.
+        self._update_vrm_timeline_pose(current_position)
 
     def _on_timeline_lipsync_analysis_failed(self, message: str) -> None:
         self._timeline_lipsync_task = None

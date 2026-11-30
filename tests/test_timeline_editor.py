@@ -437,3 +437,22 @@ def test_locked_track_cannot_be_group_moved():
             first.id: (1.0, track.id),
             second.id: (3.0, track.id),
         })
+
+
+
+def test_beat_grid_snap_takes_priority_over_magnetic_clip_edges(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    model.add_clip(track.id, "video", "magnet", 0.5, start=1.26, asset_id="magnet")
+    editor = TimelineEditorWidget(model)
+    editor.set_beat_grid_config({
+        "bpm": 120.0,
+        "offset_seconds": 0.0,
+        "beats_per_bar": 4,
+        "snap_to_beats": True,
+    })
+
+    assert editor.canvas._snap_time(1.22) == pytest.approx(1.0)
+
+    editor.close()
+    editor.deleteLater()

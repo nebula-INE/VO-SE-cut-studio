@@ -92,6 +92,7 @@ class TimelineCanvas(QWidget):
         self.model = model
         self._set_selection(set(), None)
         self.selected_track_id = None
+        self._selection_anchor_clip_id = None
         self._drag_mode = None
         self._drag_clip_id = None
         self._drag_originals.clear()
@@ -149,7 +150,9 @@ class TimelineCanvas(QWidget):
             interval = 60.0 / bpm
             offset = float(self.beat_grid["offset_seconds"])
             value = offset + round((value - offset) / interval) * interval
-        elif self.frame_snap_enabled:
+            # Beat-grid alignment has priority over magnetic clip-edge snapping.
+            return max(0.0, value)
+        if self.frame_snap_enabled:
             frame_rate = max(1.0, float(self.model.frame_rate))
             value = round(value * frame_rate) / frame_rate
 
@@ -190,7 +193,8 @@ class TimelineCanvas(QWidget):
         original_duration = self._drag_originals.get(
             clip_id, {"duration": self._original_duration}
         )["duration"]
-        delta = float(new_duration) - float(original_duration)
+        new_duration = max(MIN_CLIP_DURATION_SEC, float(new_duration))
+        delta = new_duration - float(original_duration)
         for following_id, original_start in self._ripple_originals.items():
             if original_start + delta < 0.0:
                 raise TimelineError("Ripple trim would move a clip before zero")
@@ -593,6 +597,7 @@ class TimelineCanvas(QWidget):
 
     def _set_selected_clip(self, clip_id: str | None) -> None:
         self._set_selection({clip_id} if clip_id else set(), clip_id)
+        self._selection_anchor_clip_id = clip_id
 
 
 class TimelineEditorWidget(QWidget):

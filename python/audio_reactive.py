@@ -335,6 +335,6 @@ def build_reactive_filter(
     saturation = f"1+({voice})*{values['vocal_glow'] * 1.8:.5f}"
     return (
         f"scale=w='{scale_width}':h='{scale_height}':eval=frame,"
-        f"crop=w={width}:h={height}:x='{crop_x}':y='{crop_y}':eval=frame,"
+        f"crop=w={width}:h={height}:x='{crop_x}':y='{crop_y}',"
         f"eq=brightness='{brightness}':saturation='{saturation}':eval=frame"
     )

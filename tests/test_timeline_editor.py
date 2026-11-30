@@ -10,7 +10,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from timeline_editor import TimelineCanvas, TimelineEditorWidget
-from timeline_model import TimelineModel
+from timeline_model import TimelineError, TimelineModel
 
 
 @pytest.fixture(scope="module")
@@ -417,9 +417,9 @@ def test_ctrl_and_shift_select_clips_on_same_track(qapp):
     editor.canvas._select_clip_with_modifiers(third, Qt.KeyboardModifier.ControlModifier)
     assert editor.canvas.selected_clip_ids == {first.id, third.id}
 
-    editor.canvas._select_clip_with_modifiers(second, Qt.KeyboardModifier.ShiftModifier)
+    editor.canvas._select_clip_with_modifiers(third, Qt.KeyboardModifier.ShiftModifier)
     assert editor.canvas.selected_clip_ids == {first.id, second.id, third.id}
-    assert editor.selected_clip_id == second.id
+    assert editor.selected_clip_id == third.id
 
     editor.close()
     editor.deleteLater()
@@ -432,7 +432,7 @@ def test_locked_track_cannot_be_group_moved():
     second = model.add_clip(track.id, "video", "second", 1.0, start=2.0, asset_id="second")
     track.locked = True
 
-    with pytest.raises(Exception, match="Locked tracks"):
+    with pytest.raises(TimelineError, match="Locked tracks"):
         model.move_clips({
             first.id: (1.0, track.id),
             second.id: (3.0, track.id),

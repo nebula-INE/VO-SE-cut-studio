@@ -575,7 +575,6 @@ class TimelineCanvas(QWidget):
             else:
                 selected.add(clip.id)
                 self._set_selection(selected, clip.id)
-            self._selection_anchor_clip_id = clip.id
             return
         if shift and self._selection_anchor_clip_id is not None:
             anchor = self.model.get_clip(self._selection_anchor_clip_id)
@@ -1103,6 +1102,9 @@ class TimelineEditorWidget(QWidget):
 
     def split_selected_at_playhead(self) -> None:
         clip_id = self.selected_clip_id
+        if len(self.canvas.selected_clip_ids) > 1:
+            self.status_label.setText("分割するクリップを1つだけ選択してください")
+            return
         if clip_id is None:
             self.status_label.setText("分割するクリップを選択してください")
             return

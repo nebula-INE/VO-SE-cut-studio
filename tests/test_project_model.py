@@ -372,3 +372,22 @@ def test_generated_audio_asset_mapping_survives_project_reload_and_save_as(tmp_p
     assert relocated_asset is not None
     assert relocated.resolve_asset(relocated_asset).read_bytes() == original_wav_bytes
     assert relocated_record["fingerprint"] == "sha256:line-content-and-voice"
+
+
+
+def test_discard_autosave_removes_declined_recovery_snapshot(tmp_path):
+    project_path = tmp_path / "declined.auralproj"
+    project = ProjectDocument.create("Stable")
+    project.save(project_path)
+    autosave = project.save_autosave()
+    assert autosave.is_file()
+
+    loaded = ProjectDocument.load(project_path)
+    assert loaded.discard_autosave()
+    assert not autosave.exists()
+    assert not loaded.discard_autosave()
+
+
+def test_discard_autosave_without_saved_project_is_a_noop():
+    project = ProjectDocument.create("Unsaved")
+    assert project.discard_autosave() is False

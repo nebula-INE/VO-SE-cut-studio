@@ -742,3 +742,60 @@ def test_motion_clips_for_character_keeps_single_motion_track_shared():
 
     assert motion_clips_for_character(model, character_a, [shared_motion]) == [shared_motion]
     assert motion_clips_for_character(model, character_b, [shared_motion]) == [shared_motion]
+
+def test_render_timeline_video_applies_audio_reactive_filters_from_cached_analysis(
+    tmp_path, monkeypatch
+):
+    from audio_reactive import (
+        AudioReactiveAnalysis,
+        audio_reactive_preset_config,
+    )
+
+    model, video, image = _model_with_video_and_image()
+    video_path = tmp_path / "background.mp4"
+    image_path = tmp_path / "logo.png"
+    video_path.write_bytes(b"video source")
+    image_path.write_bytes(b"image source")
+    output = tmp_path / "reactive.mp4"
+    executable = tmp_path / "ffmpeg"
+    executable.write_bytes(b"fake ffmpeg")
+    captured = {}
+
+    monkeypatch.setattr(
+        timeline_video_render,
+        "probe_video_dimensions",
+        lambda *_args, **_kwargs: (1280, 720),
+    )
+
+    analysis = AudioReactiveAnalysis(
+        30.0,
+        4.0,
+        tuple((0.55, 0.75, 0.65, 0.2) for _ in range(120)),
+    )
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        script = Path(command[command.index("-filter_complex_script") + 1])
+        captured["graph"] = script.read_text(encoding="utf-8")
+        Path(command[-1]).write_bytes(b"reactive mp4")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(timeline_video_render.subprocess, "run", fake_run)
+    result = render_timeline_video(
+        model,
+        lambda clip: {video.id: video_path, image.id: image_path}[clip.id],
+        output,
+        ffmpeg_path=executable,
+        duration_seconds=4.0,
+        audio_reactive_config=audio_reactive_preset_config("balanced"),
+        audio_reactive_analysis=analysis,
+        beat_grid={"bpm": 120.0, "offset_seconds": 0.25},
+    )
+
+    assert "-filter_complex_script" in captured["command"]
+    assert "scale=w=" in captured["graph"]
+    assert "crop=w=1280:h=720" in captured["graph"]
+    assert "eq=brightness=" in captured["graph"]
+    assert "cos(2*PI*(t-0.250000)*120.000000/60)" in captured["graph"]
+    assert result.output_path == output.resolve()
+    assert output.read_bytes() == b"reactive mp4"

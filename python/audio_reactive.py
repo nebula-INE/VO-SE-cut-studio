@@ -142,7 +142,7 @@ def analyze_audio_file(
                     chunk = chunk.reshape(-1, 2) / 32768.0
                     rolling[-hop:] = 0.0
                     if len(chunk):
-                        rolling[-hop:-hop + len(chunk)] = chunk
+                        rolling[-len(chunk):] = chunk
         else:
             for index in range(target_frames):
                 center = index * hop
@@ -229,6 +229,20 @@ def feature_expression(
         (index / analysis.frame_rate, analysis.frames[index][feature_index])
         for index in range(0, len(analysis.frames), stride)
     ]
+    # Bound simplification work for hour-long timelines while retaining the
+    # local extrema from each bucket.
+    if len(points) > 6000:
+        bucket = int(math.ceil(len(points) / 6000))
+        reduced: list[tuple[float, float]] = []
+        for start in range(0, len(points), bucket):
+            group = points[start:start + bucket]
+            if not group:
+                continue
+            reduced.append(min(group, key=lambda item: item[1]))
+            maximum = max(group, key=lambda item: item[1])
+            if maximum != reduced[-1]:
+                reduced.append(maximum)
+        points = sorted(set(reduced), key=lambda item: item[0])
     final_time = (len(analysis.frames) - 1) / analysis.frame_rate
     if points[-1][0] < final_time:
         points.append((final_time, analysis.frames[-1][feature_index]))

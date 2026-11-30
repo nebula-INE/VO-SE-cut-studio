@@ -166,6 +166,13 @@ def analyze_audio_file(
     normalized = np.column_stack([
         _normalize_band(raw_features[:, index]) for index in range(4)
     ])
+    # Normalize each band for dynamics, but suppress spectral leakage where
+    # that band's absolute energy is negligible compared with the full mix.
+    rms_reference = np.maximum(raw_features[:, 0], 1e-8)
+    for index in range(1, 4):
+        relative_energy = raw_features[:, index] / rms_reference
+        presence = np.clip((relative_energy - 0.008) / 0.027, 0.0, 1.0)
+        normalized[:, index] *= presence.astype(np.float32)
     frames = tuple(tuple(float(value) for value in row) for row in normalized)
     return AudioReactiveAnalysis(fps, duration, frames)
 

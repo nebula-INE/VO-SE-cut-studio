@@ -187,7 +187,10 @@ def _measure_window(
 ) -> tuple[float, float, float, float]:
     mono = mono.astype(np.float32, copy=False)
     rms = float(np.sqrt(np.mean(mono * mono))) if mono.size else 0.0
-    spectrum = np.abs(np.fft.rfft(mono * window)) ** 2 / window_power
+    spectrum = (
+        np.abs(np.fft.rfft(mono * window)) ** 2
+        / (window.size * window_power)
+    )
     def band(mask: np.ndarray) -> float:
         return float(np.sqrt(np.mean(spectrum[mask]))) if mask.any() else 0.0
     return rms, band(bass_mask), band(voice_mask), band(treble_mask)

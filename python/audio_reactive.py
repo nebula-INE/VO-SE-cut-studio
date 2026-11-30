@@ -132,9 +132,8 @@ def analyze_audio_file(
             initial = initial.reshape(-1, 2) / 32768.0
             rolling[half:half + len(initial)] = initial
             for index in range(target_frames):
-                mono = (rolling[:, 0] + rolling[:, 1]) * 0.5
                 raw_features[index] = _measure_window(
-                    mono, window, window_power, bass_mask, voice_mask, treble_mask
+                    rolling, window, window_power, bass_mask, voice_mask, treble_mask
                 )
                 if index + 1 < target_frames:
                     rolling[:-hop] = rolling[hop:]
@@ -152,9 +151,8 @@ def analyze_audio_file(
                 chunk = chunk.reshape(-1, 2) / 32768.0
                 frame = np.zeros((fft_size, 2), dtype=np.float32)
                 frame[:len(chunk)] = chunk
-                mono = (frame[:, 0] + frame[:, 1]) * 0.5
                 raw_features[index] = _measure_window(
-                    mono, window, window_power, bass_mask, voice_mask, treble_mask
+                    frame, window, window_power, bass_mask, voice_mask, treble_mask
                 )
     except (OSError, EOFError, wave.Error, ValueError) as exc:
         if isinstance(exc, AudioReactiveError):
@@ -178,17 +176,18 @@ def analyze_audio_file(
 
 
 def _measure_window(
-    mono: np.ndarray,
+    stereo: np.ndarray,
     window: np.ndarray,
     window_power: float,
     bass_mask: np.ndarray,
     voice_mask: np.ndarray,
     treble_mask: np.ndarray,
 ) -> tuple[float, float, float, float]:
-    mono = mono.astype(np.float32, copy=False)
-    rms = float(np.sqrt(np.mean(mono * mono))) if mono.size else 0.0
+    stereo = stereo.astype(np.float32, copy=False)
+    rms = float(np.sqrt(np.mean(stereo * stereo))) if stereo.size else 0.0
+    transformed = np.fft.rfft(stereo * window[:, None], axis=0)
     spectrum = (
-        np.abs(np.fft.rfft(mono * window)) ** 2
+        np.mean(np.abs(transformed) ** 2, axis=1)
         / (window.size * window_power)
     )
     def band(mask: np.ndarray) -> float:

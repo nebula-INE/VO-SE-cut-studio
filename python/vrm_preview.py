@@ -20,7 +20,12 @@ from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from vrm_mocap import normalize_blend_shapes, normalize_quaternion, vmc_bone_to_vrm
+from vrm_mocap import (
+    merge_lipsync_expressions,
+    normalize_blend_shapes,
+    normalize_quaternion,
+    vmc_bone_to_vrm,
+)
 
 
 class _ViewerHttpServer(http.server.ThreadingHTTPServer):
@@ -92,6 +97,7 @@ class VRMViewerWidget(QWidget):
         self._bones: dict[str, dict] = {}
         self._expressions: dict[str, float] = {}
         self._timeline_state: dict | None = None
+        self._timeline_lipsync: dict | None = None
         self._server: _ViewerHttpServer | None = None
         self._server_thread: threading.Thread | None = None
         self._viewer_origin: str | None = None
@@ -323,6 +329,30 @@ class VRMViewerWidget(QWidget):
             return
         self._timeline_state = {"bones": bones, "expressions": expressions}
 
+    def set_timeline_lipsync(self, state: dict | None) -> None:
+        """Set timeline mouth data independently of motion/VMC expression state."""
+        if state is None:
+            self._timeline_lipsync = None
+            return
+        if not isinstance(state, dict):
+            return
+        try:
+            openness = float(state.get("mouth_openness", 0.0))
+            raw_vowels = state.get("vowels", {})
+            if not math.isfinite(openness) or not isinstance(raw_vowels, dict):
+                return
+            vowels = {}
+            for name, weight in raw_vowels.items():
+                value = float(weight)
+                if math.isfinite(value):
+                    vowels[str(name)] = min(1.0, max(0.0, value))
+        except (TypeError, ValueError, OverflowError):
+            return
+        self._timeline_lipsync = {
+            "mouth_openness": min(1.0, max(0.0, openness)),
+            "vowels": vowels,
+        }
+
     def _on_page_loaded(self, success: bool) -> None:
         self._page_ready = bool(success)
         if not success:
@@ -537,6 +567,12 @@ class VRMViewerWidget(QWidget):
             if self._timeline_state is not None
             else {"bones": self._bones, "expressions": self._expressions}
         )
+        state = {
+            "bones": state.get("bones", {}),
+            "expressions": merge_lipsync_expressions(
+                state.get("expressions", {}), self._timeline_lipsync
+            ),
+        }
         try:
             payload = json.dumps(state, allow_nan=False, separators=(",", ":"))
         except (TypeError, ValueError):

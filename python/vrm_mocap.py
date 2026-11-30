@@ -178,6 +178,40 @@ def normalize_blend_shapes(values: Mapping[str, float]) -> dict[str, float]:
         normalized[name] = max(normalized.get(name, 0.0), min(1.0, max(0.0, weight)))
     return normalized
 
+def merge_lipsync_expressions(
+    expressions: Mapping[str, float],
+    lipsync_state: Mapping | None,
+) -> dict[str, float]:
+    """Merge Japanese vowel weights into normalized VRM mouth expressions."""
+    merged = normalize_blend_shapes(
+        expressions if isinstance(expressions, Mapping) else {}
+    )
+    if not isinstance(lipsync_state, Mapping):
+        return merged
+    try:
+        openness = float(lipsync_state.get("mouth_openness", 0.0))
+    except (TypeError, ValueError, OverflowError):
+        openness = 0.0
+    if not math.isfinite(openness):
+        openness = 0.0
+    openness = min(1.0, max(0.0, openness))
+    aliases = {"A": "aa", "I": "ih", "U": "ou", "E": "ee", "O": "oh"}
+    vowels = lipsync_state.get("vowels", {})
+    if isinstance(vowels, Mapping):
+        for vowel, preset in aliases.items():
+            try:
+                weight = float(vowels.get(vowel, vowels.get(vowel.lower(), 0.0)))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(weight):
+                merged[preset] = max(
+                    merged.get(preset, 0.0), min(1.0, max(0.0, weight))
+                )
+    if not any(merged.get(name, 0.0) > 0.0 for name in aliases.values()) and openness > 0.0:
+        merged["aa"] = openness
+    return merged
+
+
 def should_add_character_clip_for_recording(
     *,
     has_any_character_clip: bool,

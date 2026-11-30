@@ -69,6 +69,8 @@ class VideoPreviewWidget(QLabel):
         # --- 表情・母音・全身ボーンの状態 ---
         self._blend_shapes: dict[str, float] = {}
         self._vowels: dict[str, float] = {}
+        # Timeline lip-sync temporarily overrides script-preview mouth data.
+        self._timeline_lipsync_state: dict | None = None
         self._bones: dict[str, tuple[float, float, float, float]] = {}
         self._character_visible: bool = True  # 3Dモードでは2Dキャラを隠す
         self._blank_frame: np.ndarray | None = None  # 動画未読込時の下地
@@ -121,6 +123,37 @@ class VideoPreviewWidget(QLabel):
         self._vowels = dict(vowels)
         if self._character_enabled:
             self._redraw()
+
+    def set_timeline_lipsync_state(self, state: dict | None) -> None:
+        """Apply timeline mouth data without overwriting script-preview state."""
+        if state is None:
+            if self._timeline_lipsync_state is None:
+                return
+            self._timeline_lipsync_state = None
+            if self._character_enabled:
+                self._redraw()
+            return
+        try:
+            openness = float(state.get("mouth_openness", 0.0))
+            raw_vowels = state.get("vowels", {})
+            if not np.isfinite(openness) or not isinstance(raw_vowels, dict):
+                return
+            vowels = {}
+            for name, weight in raw_vowels.items():
+                value = float(weight)
+                if np.isfinite(value):
+                    vowels[str(name)] = min(1.0, max(0.0, value))
+        except (TypeError, ValueError, OverflowError):
+            return
+        normalized = {
+            "mouth_openness": min(1.0, max(0.0, openness)),
+            "vowels": vowels,
+        }
+        if normalized == self._timeline_lipsync_state:
+            return
+        self._timeline_lipsync_state = normalized
+        self._character_enabled = True
+        self._redraw()
 
     def set_bone_transform(self, name: str, qx: float, qy: float, qz: float, qw: float) -> None:
         """Head以外のボーン(腕など)の回転を反映する。"""
@@ -179,14 +212,20 @@ class VideoPreviewWidget(QLabel):
     def _draw_character(self, pixmap: QPixmap) -> None:
         """リップシンクキャラクターを、フレーム画像(元解像度)の左下に重ねる。"""
         time_sec = time.monotonic() - self._character_start_time
+        lipsync_state = self._timeline_lipsync_state
+        mouth_openness = (
+            lipsync_state["mouth_openness"]
+            if lipsync_state is not None else self._mouth_openness
+        )
+        vowels = lipsync_state["vowels"] if lipsync_state is not None else self._vowels
         character_img = render_character_frame(
-            mouth_openness=self._mouth_openness,
+            mouth_openness=mouth_openness,
             time_sec=time_sec,
             head_offset_x=self._head_offset_x,
             head_offset_y=self._head_offset_y,
             head_tilt_deg=self._head_tilt_deg,
             blend_shapes=self._blend_shapes,
-            vowels=self._vowels,
+            vowels=vowels,
             bones=self._bones,
         )
 
@@ -405,6 +444,9 @@ class PreviewPanel(QWidget):
     def set_vowels(self, vowels: dict) -> None:
         """音声解析由来の母音の重みを映像上のキャラクターに反映する。"""
         self.preview.set_vowels(vowels)
+
+    def set_timeline_lipsync_state(self, state: dict | None) -> None:
+        self.preview.set_timeline_lipsync_state(state)
 
     def set_bone_transform(self, name: str, qx: float, qy: float, qz: float, qw: float) -> None:
         """Head以外のボーン(腕など)の回転を映像上のキャラクターに反映する。"""

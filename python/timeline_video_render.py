@@ -27,6 +27,11 @@ from character_motion import CharacterMotionError, load_motion_file, sample_moti
 from character_renderer import render_character_frame
 from vrm_mocap import motion_state_to_vrm_pose
 from lipsync import extract_lipsync_frames, mouth_openness_at, vowels_at
+from audio_reactive import (
+    AudioReactiveAnalysis,
+    AudioReactiveError,
+    build_reactive_filter,
+)
 
 BUILTIN_2D_CHARACTER_ID = "__aural_builtin_2d_character__"
 
@@ -441,6 +446,9 @@ def render_timeline_video(
     motion_clips: Iterable[TimelineClip] | None = None,
     voice_clips: Iterable[TimelineClip] = (),
     vrm_frame_renderer: Callable[[str | Path, dict, float], bytes] | None = None,
+    audio_reactive_config: dict | None = None,
+    audio_reactive_analysis: AudioReactiveAnalysis | None = None,
+    beat_grid: dict | None = None,
 ) -> VideoRenderResult:
     """Composite enabled visual clips and animated 2D characters into an MP4.
 
@@ -561,6 +569,7 @@ def render_timeline_video(
     subtitle_dir.mkdir()
     character_dir.mkdir()
     temporary: Path | None = None
+    filter_script: Path | None = None
     try:
         command = [
             executable, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
@@ -711,6 +720,25 @@ def render_timeline_video(
             )
             previous_label = next_label
 
+        reactive_enabled = bool(
+            isinstance(audio_reactive_config, dict)
+            and audio_reactive_config.get("enabled", False)
+            and audio_reactive_analysis is not None
+        )
+        if reactive_enabled:
+            try:
+                reactive_filter = build_reactive_filter(
+                    width,
+                    height,
+                    audio_reactive_config,
+                    audio_reactive_analysis,
+                    beat_grid,
+                )
+            except AudioReactiveError as exc:
+                raise VideoRenderError(f"音声リアクティブ演出を構成できません: {exc}") from exc
+            filters.append(f"[{previous_label}]{reactive_filter}[reactive]")
+            previous_label = "reactive"
+
         filters.append(f"[{previous_label}]format=yuv420p[vout]")
         filter_graph = ";".join(filters)
 
@@ -721,8 +749,13 @@ def render_timeline_video(
         )
         os.close(fd)
         temporary = Path(temporary_name)
+        if reactive_enabled:
+            filter_script = work_dir / "filter_complex.txt"
+            filter_script.write_text(filter_graph, encoding="utf-8")
+            command.extend(["-filter_complex_script", str(filter_script)])
+        else:
+            command.extend(["-filter_complex", filter_graph])
         command.extend([
-            "-filter_complex", filter_graph,
             "-map", "[vout]",
             "-an",
             "-c:v", "libx264",
@@ -761,6 +794,11 @@ def render_timeline_video(
         if temporary is not None:
             try:
                 temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if filter_script is not None:
+            try:
+                filter_script.unlink(missing_ok=True)
             except OSError:
                 pass
         shutil.rmtree(work_dir, ignore_errors=True)

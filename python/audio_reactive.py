@@ -313,7 +313,7 @@ def build_reactive_filter(
         if math.isfinite(bpm) and 40.0 <= bpm <= 240.0 and math.isfinite(offset):
             beat = (
                 f"if(gte(t\\,{offset:.6f})\\,"
-                f"pow(max(0\\,cos(2*PI*(t-{offset:.6f})*{bpm:.6f}/60)))\\,12)\\,0)"
+                f"pow(max(0\\,cos(2*PI*(t-{offset:.6f})*{bpm:.6f}/60))\\,12)\\,0)"
             )
 
     shake = values["shake_pixels"]

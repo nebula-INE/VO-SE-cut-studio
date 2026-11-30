@@ -340,6 +340,25 @@ class ProjectDocument:
         self._write_atomic(destination)
         return destination
 
+    def discard_autosave(self) -> bool:
+        """Remove a recovery snapshot the user explicitly declined.
+
+        Returns False when no autosave exists. Filesystem errors are surfaced so
+        the UI can tell the user that the declined snapshot may be offered again.
+        """
+        destination = self.autosave_path
+        if destination is None:
+            return False
+        try:
+            destination.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise ProjectError(
+                f"Could not remove declined autosave {destination}: {exc}"
+            ) from exc
+        return True
+
     def _write_atomic(self, destination: Path) -> None:
         try:
             payload = json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n"

@@ -560,6 +560,40 @@ class TimelineModel:
             return value
         return round(value / snap_seconds) * snap_seconds
 
+    def move_clips(
+        self, moves: dict[str, tuple[float, str | None]]
+    ) -> list[TimelineClip]:
+        """Move several clips atomically, preserving state if any move is invalid."""
+        if not isinstance(moves, dict) or not moves:
+            return []
+        validated: dict[str, tuple[TimelineClip, float, TimelineTrack]] = {}
+        for clip_id, destination in moves.items():
+            clip = self.get_clip(clip_id)
+            if clip is None:
+                raise TimelineError(f"Unknown timeline clip: {clip_id}")
+            if not isinstance(destination, (tuple, list)) or len(destination) != 2:
+                raise TimelineError("Each clip move must contain start and track_id")
+            start = _number(destination[0], "clip start")
+            if start < 0:
+                raise TimelineError("Clip start cannot be negative")
+            source_track = self.get_track(clip.track_id)
+            destination_track = self.get_track(destination[1] or clip.track_id)
+            if source_track is None or destination_track is None:
+                raise TimelineError("Source or destination track does not exist")
+            if source_track.locked or destination_track.locked:
+                raise TimelineError("Locked tracks cannot be moved")
+            if clip.kind not in TRACK_CLIP_KINDS[destination_track.kind]:
+                raise TimelineError("Clip cannot be moved to a track of a different kind")
+            validated[clip_id] = (clip, start, destination_track)
+
+        moved = []
+        for clip, start, track in validated.values():
+            clip.start = start
+            clip.track_id = track.id
+            clip.auto_generated = False
+            moved.append(clip)
+        return moved
+
     def move_clip(
         self,
         clip_id: str,
@@ -692,6 +726,48 @@ class TimelineModel:
         clip.fade_out = 0.0
         self.clips.append(right)
         return clip, right
+
+    def ripple_delete_clips(self, clip_ids: list[str] | set[str] | tuple[str, ...]) -> list[str]:
+        """Remove clips and close their time ranges on each affected unlocked track.
+
+        Selected intervals on a track are merged before following clips move,
+        preventing overlapping selections from double-counting deleted time.
+        """
+        selected_ids = {str(clip_id) for clip_id in clip_ids}
+        selected = [clip for clip in self.clips if clip.id in selected_ids]
+        if not selected:
+            return []
+        by_track: dict[str, list[tuple[float, float]]] = {}
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+            by_track.setdefault(track.id, []).append((clip.start, clip.end))
+
+        merged_by_track: dict[str, list[tuple[float, float]]] = {}
+        for track_id, intervals in by_track.items():
+            merged: list[list[float]] = []
+            for start, end in sorted(intervals):
+                if merged and start <= merged[-1][1] + 1e-9:
+                    merged[-1][1] = max(merged[-1][1], end)
+                else:
+                    merged.append([start, end])
+            merged_by_track[track_id] = [(start, end) for start, end in merged]
+
+        deleted_ids = {clip.id for clip in selected}
+        for clip in self.clips:
+            intervals = merged_by_track.get(clip.track_id)
+            if not intervals or clip.id in deleted_ids:
+                continue
+            shift = sum(end - start for start, end in intervals if end <= clip.start + 1e-9)
+            if shift > 0.0:
+                clip.start = max(0.0, clip.start - shift)
+                clip.auto_generated = False
+
+        self.clips = [clip for clip in self.clips if clip.id not in deleted_ids]
+        return [clip.id for clip in selected]
 
     def remove_clip(self, clip_id: str) -> bool:
         if self.get_clip(clip_id) is None:

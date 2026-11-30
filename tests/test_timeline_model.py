@@ -463,3 +463,49 @@ def test_character_transform_cannot_be_applied_to_non_character_clip():
         model.set_character_transform(
             clip.id, position_x=0.5, position_y=0.5, scale=1.0, rotation_deg=0.0
         )
+
+
+
+def test_ripple_delete_closes_selected_time_ranges_per_track():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "first", 2.0, start=0.0, asset_id="v1")
+    second = model.add_clip(video.id, "video", "second", 1.0, start=4.0, asset_id="v2")
+    third = model.add_clip(video.id, "video", "third", 2.0, start=7.0, asset_id="v3")
+    audio_clip = model.add_clip(audio.id, "audio", "music", 4.0, start=7.0, asset_id="a1")
+
+    removed = model.ripple_delete_clips({first.id, second.id})
+
+    assert set(removed) == {first.id, second.id}
+    assert model.get_clip(first.id) is None
+    assert model.get_clip(second.id) is None
+    assert model.get_clip(third.id).start == pytest.approx(4.0)
+    assert model.get_clip(audio_clip.id).start == pytest.approx(7.0)
+    model._validate()
+
+
+def test_ripple_delete_merges_overlapping_ranges_without_double_shifting():
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 2.0, start=1.0, asset_id="a")
+    second = model.add_clip(track.id, "video", "second", 2.0, start=2.0, asset_id="b")
+    following = model.add_clip(track.id, "video", "following", 1.0, start=6.0, asset_id="next")
+
+    model.ripple_delete_clips({first.id, second.id})
+
+    assert model.get_clip(following.id).start == pytest.approx(4.0)
+
+
+def test_ripple_delete_rejects_locked_tracks_without_mutating_timeline():
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    track.locked = True
+    first = model.add_clip(track.id, "video", "locked", 1.0, asset_id="locked")
+    following = model.add_clip(track.id, "video", "following", 1.0, start=2.0, asset_id="following")
+
+    with pytest.raises(TimelineError, match="locked"):
+        model.ripple_delete_clips({first.id})
+
+    assert model.get_clip(first.id) is not None
+    assert model.get_clip(following.id).start == pytest.approx(2.0)

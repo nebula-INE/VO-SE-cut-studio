@@ -1025,6 +1025,7 @@ class MainWindow(QMainWindow):
         if not path:
             self._discard_pending = False
             return
+        rejected_autosave = False
         try:
             project, recovered = ProjectDocument.load_with_recovery(path)
             timeline_model = TimelineModel.from_dict(project.timeline)
@@ -1037,6 +1038,7 @@ class MainWindow(QMainWindow):
                     QMessageBox.StandardButton.Yes,
                 )
                 if answer != QMessageBox.StandardButton.Yes:
+                    rejected_autosave = True
                     project = ProjectDocument.load(path)
                     timeline_model = TimelineModel.from_dict(project.timeline)
                     recovered = False
@@ -1056,6 +1058,13 @@ class MainWindow(QMainWindow):
         self._project = project
         self.timeline_panel.set_beat_grid_config(project.settings.get("beat_grid"))
         self._project_dirty = recovered
+        if rejected_autosave:
+            try:
+                project.discard_autosave()
+            except ProjectError as exc:
+                self.statusBar().showMessage(
+                    f"拒否した自動保存データを削除できませんでした: {exc}", 8000
+                )
         self._restore_generated_audio_assets()
         if self._discard_pending:
             # Keep a recovered autosave when reopening that exact project; it is

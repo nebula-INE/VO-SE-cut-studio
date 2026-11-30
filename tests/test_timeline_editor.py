@@ -202,7 +202,7 @@ def test_beat_grid_config_draws_grid_and_snaps_clips_to_beats(qapp):
 
     editor.beat_snap_checkbox.setChecked(False)
     assert not editor.canvas.snap_to_beats
-    assert editor.canvas._snap_time(1.23) == pytest.approx(1.2)
+    assert editor.canvas._snap_time(1.23) == pytest.approx(37.0 / 30.0)
     assert editor.beat_grid_config["snap_to_beats"] is False
 
     editor.set_beat_grid_config(None)
@@ -252,6 +252,46 @@ def test_keyboard_clip_nudge_uses_beat_grid_only_when_enabled(qapp):
     })
     editor.canvas.keyPressEvent(event)
     assert clip.start == pytest.approx(0.5)
+
+    editor.close()
+    editor.deleteLater()
+
+
+
+def test_frame_snap_can_be_disabled_and_clip_edges_magnetically_snap(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    model.add_clip(track.id, "video", "first", 1.0, start=1.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=3.0, asset_id="second")
+    editor = TimelineEditorWidget(model)
+
+    assert editor.canvas._snap_time(1.94, exclude_clip_id=second.id) == pytest.approx(2.0)
+    editor.frame_snap_checkbox.setChecked(False)
+    assert editor.canvas._snap_time(1.234, exclude_clip_id=second.id) == pytest.approx(1.234)
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_timeline_undo_redo_restores_edits_without_replacing_model_object(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    editor = TimelineEditorWidget(model)
+    original_model = editor.model
+
+    clip = editor.add_clip(track.id, "video", "scene", 2.0, start=1.0, asset_id="scene")
+    editor.model.move_clip(clip.id, 2.0, snap_seconds=0.0)
+    editor.changed.emit()
+    assert editor.model.get_clip(clip.id).start == pytest.approx(2.0)
+
+    editor.undo()
+    assert editor.model is original_model
+    assert editor.model.get_clip(clip.id).start == pytest.approx(1.0)
+    editor.redo()
+    assert editor.model.get_clip(clip.id).start == pytest.approx(2.0)
+    editor.undo()
+    editor.undo()
+    assert editor.model.get_clip(clip.id) is None
 
     editor.close()
     editor.deleteLater()

@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import Qt, QSize, QRectF, Signal, QSignalBlocker
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
@@ -64,6 +64,7 @@ class TimelineCanvas(QWidget):
         self._drag_changed = False
         self.beat_grid: dict[str, float | int] | None = None
         self.snap_to_beats = False
+        self.frame_snap_enabled = True
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setMinimumSize(self.sizeHint())
@@ -124,13 +125,36 @@ class TimelineCanvas(QWidget):
         )
         self.update()
 
-    def _snap_time(self, seconds: float) -> float:
+    def _snap_time(
+        self, seconds: float, *, exclude_clip_id: str | None = None
+    ) -> float:
+        """Snap to beat/frame boundaries, then magnetically align nearby edges."""
+        value = float(seconds)
         if self.snap_to_beats and self.beat_grid is not None:
             bpm = float(self.beat_grid["bpm"])
             interval = 60.0 / bpm
             offset = float(self.beat_grid["offset_seconds"])
-            return offset + round((seconds - offset) / interval) * interval
-        return round(seconds / 0.1) * 0.1
+            value = offset + round((value - offset) / interval) * interval
+        elif self.frame_snap_enabled:
+            frame_rate = max(1.0, float(self.model.frame_rate))
+            value = round(value * frame_rate) / frame_rate
+
+        targets = [self.playhead_seconds]
+        for candidate in self.model.clips:
+            if candidate.id != exclude_clip_id:
+                targets.extend((candidate.start, candidate.end))
+        nearest = min(targets, key=lambda target: abs(target - value))
+        tolerance = max(
+            0.5 / max(1.0, self.model.frame_rate),
+            8.0 / max(1, self.pixels_per_second),
+        )
+        if abs(nearest - value) <= tolerance:
+            value = nearest
+        return max(0.0, value)
+
+    def set_frame_snap_enabled(self, enabled: bool) -> None:
+        self.frame_snap_enabled = bool(enabled)
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -280,7 +304,7 @@ class TimelineCanvas(QWidget):
             if self._drag_mode == "move":
                 target_track = self._track_at_y(float(event.position().y()))
                 track_id = target_track.id if target_track is not None and not target_track.locked else clip.track_id
-                snapped_start = max(0.0, self._snap_time(self._original_start + delta))
+                snapped_start = max(0.0, self._snap_time(self._original_start + delta, exclude_clip_id=clip.id))
                 self.model.move_clip(
                     clip.id,
                     snapped_start,
@@ -289,14 +313,15 @@ class TimelineCanvas(QWidget):
                 )
             elif self._drag_mode == "trim_right":
                 snapped_end = self._snap_time(
-                    self._original_start + self._original_duration + delta
+                    self._original_start + self._original_duration + delta,
+                    exclude_clip_id=clip.id,
                 )
                 self.model.trim_clip(
                     clip.id,
                     duration=max(MIN_CLIP_DURATION_SEC, snapped_end - self._original_start),
                 )
             elif self._drag_mode == "trim_left":
-                snapped_start = self._snap_time(self._original_start + delta)
+                snapped_start = self._snap_time(self._original_start + delta, exclude_clip_id=clip.id)
                 adjusted_delta = snapped_start - self._original_start
                 minimum_delta = max(-self._original_source_in, -self._original_start)
                 maximum_delta = self._original_duration - MIN_CLIP_DURATION_SEC
@@ -384,6 +409,11 @@ class TimelineEditorWidget(QWidget):
         super().__init__()
         self.model = model or TimelineModel.create_default()
         self.beat_grid_config: dict[str, float | int | bool] | None = None
+        self._undo_history: list[dict] = []
+        self._redo_history: list[dict] = []
+        self._history_restoring = False
+        self._history_current_state = self.model.to_dict()
+        self._history_limit = 100
 
         self.playback_button = QPushButton("▶ 再生")
         self.stop_playback_button = QPushButton("■ 停止")
@@ -395,6 +425,13 @@ class TimelineEditorWidget(QWidget):
         self.zoom_in_button = QPushButton("＋")
         self.beat_snap_checkbox = QCheckBox("拍スナップ")
         self.beat_snap_checkbox.setEnabled(False)
+        self.frame_snap_checkbox = QCheckBox("フレーム吸着")
+        self.frame_snap_checkbox.setChecked(True)
+        self.frame_snap_checkbox.setToolTip("移動・トリミングをタイムラインのフレーム単位に合わせます")
+        self.undo_button = QPushButton("↶ 元に戻す")
+        self.redo_button = QPushButton("↷ やり直す")
+        self.undo_button.setEnabled(False)
+        self.redo_button.setEnabled(False)
         self.selection_label = QLabel("クリップ未選択")
         self.status_label = QLabel("ドラッグ: 移動／左右端: トリム")
 
@@ -465,6 +502,9 @@ class TimelineEditorWidget(QWidget):
         toolbar.addWidget(self.zoom_out_button)
         toolbar.addWidget(self.zoom_in_button)
         toolbar.addWidget(self.beat_snap_checkbox)
+        toolbar.addWidget(self.frame_snap_checkbox)
+        toolbar.addWidget(self.undo_button)
+        toolbar.addWidget(self.redo_button)
         toolbar.addWidget(self.selection_label)
         toolbar.addStretch(1)
         toolbar.addWidget(self.status_label)
@@ -519,6 +559,19 @@ class TimelineEditorWidget(QWidget):
         self.zoom_out_button.clicked.connect(lambda: self._zoom(-12))
         self.zoom_in_button.clicked.connect(lambda: self._zoom(12))
         self.beat_snap_checkbox.toggled.connect(self._on_beat_snap_toggled)
+        self.frame_snap_checkbox.toggled.connect(self.canvas.set_frame_snap_enabled)
+        self.undo_button.clicked.connect(self.undo)
+        self.redo_button.clicked.connect(self.redo)
+        self.undo_shortcut = QShortcut(QKeySequence.StandardKey.Undo, self)
+        self.redo_shortcut = QShortcut(QKeySequence.StandardKey.Redo, self)
+        self.redo_alternate_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        for shortcut in (self.undo_shortcut, self.redo_shortcut, self.redo_alternate_shortcut):
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.undo_shortcut.activated.connect(self.undo)
+        self.redo_shortcut.activated.connect(self.redo)
+        self.redo_alternate_shortcut.activated.connect(self.redo)
+        self.canvas.set_frame_snap_enabled(self.frame_snap_checkbox.isChecked())
+        self.changed.connect(self._capture_history)
         self.volume_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_in_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_out_spinbox.valueChanged.connect(self._apply_audio_controls)
@@ -527,6 +580,58 @@ class TimelineEditorWidget(QWidget):
         self.position_y_spinbox.valueChanged.connect(self._apply_character_controls)
         self.character_scale_spinbox.valueChanged.connect(self._apply_character_controls)
         self.character_rotation_spinbox.valueChanged.connect(self._apply_character_controls)
+
+    def _sync_history_controls(self) -> None:
+        self.undo_button.setEnabled(bool(self._undo_history))
+        self.redo_button.setEnabled(bool(self._redo_history))
+
+    def _capture_history(self) -> None:
+        if self._history_restoring:
+            return
+        try:
+            snapshot = self.model.to_dict()
+        except TimelineError:
+            return
+        if snapshot == self._history_current_state:
+            return
+        self._undo_history.append(self._history_current_state)
+        if len(self._undo_history) > self._history_limit:
+            del self._undo_history[0]
+        self._history_current_state = snapshot
+        self._redo_history.clear()
+        self._sync_history_controls()
+
+    def _restore_history(self, snapshot: dict) -> None:
+        restored = TimelineModel.from_dict(snapshot)
+        selected_id = self.selected_clip_id
+        self.model.tracks = restored.tracks
+        self.model.clips = restored.clips
+        self.model.frame_rate = restored.frame_rate
+        self.canvas.model = self.model
+        if selected_id and self.model.get_clip(selected_id) is None:
+            self.canvas._set_selected_clip(None)
+        self._history_restoring = True
+        try:
+            self.refresh()
+            self.changed.emit()
+        finally:
+            self._history_restoring = False
+        self._history_current_state = self.model.to_dict()
+        self._sync_history_controls()
+
+    def undo(self) -> None:
+        if not self._undo_history:
+            return
+        target = self._undo_history.pop()
+        self._redo_history.append(self._history_current_state)
+        self._restore_history(target)
+
+    def redo(self) -> None:
+        if not self._redo_history:
+            return
+        target = self._redo_history.pop()
+        self._undo_history.append(self._history_current_state)
+        self._restore_history(target)
 
     def set_beat_grid_config(self, config: dict | None) -> None:
         normalized = None
@@ -707,6 +812,10 @@ class TimelineEditorWidget(QWidget):
     def set_model(self, model: TimelineModel) -> None:
         self.model = model
         self.canvas.set_model(model)
+        self._undo_history.clear()
+        self._redo_history.clear()
+        self._history_current_state = self.model.to_dict()
+        self._sync_history_controls()
         self._on_selection_changed("")
 
     def refresh(self) -> None:

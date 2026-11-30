@@ -141,7 +141,13 @@ class TimelineCanvas(QWidget):
 
         targets = [self.playhead_seconds]
         for candidate in self.model.clips:
-            if candidate.id != exclude_clip_id:
+            candidate_track = self.model.get_track(candidate.track_id)
+            if (
+                candidate.id != exclude_clip_id
+                and candidate.enabled
+                and candidate_track is not None
+                and candidate_track.visible
+            ):
                 targets.extend((candidate.start, candidate.end))
         nearest = min(targets, key=lambda target: abs(target - value))
         tolerance = min(

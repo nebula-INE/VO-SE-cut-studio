@@ -1593,6 +1593,8 @@ class MainWindow(QMainWindow):
             self._pending_timeline_clip_id = None
             self.timeline_audio.pause()
             return
+        self._queue_timeline_lipsync_analysis()
+        self._update_timeline_lipsync(self.timeline_panel.playhead_seconds)
         if self.timeline_audio.is_playing:
             self.timeline_audio.sync_to_timeline(self.timeline_panel.playhead_seconds)
         else:

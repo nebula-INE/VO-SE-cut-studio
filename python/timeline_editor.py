@@ -197,6 +197,10 @@ class TimelineCanvas(QWidget):
             following = self.model.get_clip(following_id)
             if following is None:
                 raise TimelineError("A following clip no longer exists")
+        original = self._drag_originals.get(clip_id, {})
+        if "fade_in" in original:
+            clip.fade_in = original["fade_in"]
+            clip.fade_out = original["fade_out"]
         self.model.trim_clip(clip_id, duration=max(MIN_CLIP_DURATION_SEC, new_duration))
         for following_id, original_start in self._ripple_originals.items():
             following = self.model.get_clip(following_id)
@@ -360,6 +364,8 @@ class TimelineCanvas(QWidget):
                 "start": selected.start,
                 "duration": selected.duration,
                 "source_in": selected.source_in,
+                "fade_in": selected.fade_in,
+                "fade_out": selected.fade_out,
                 "track_id": selected.track_id,
             }
         if x - rect.left() <= self.HANDLE_WIDTH:
@@ -934,8 +940,6 @@ class TimelineEditorWidget(QWidget):
         ]
         selected = [clip for clip in selected if clip is not None]
         clip = self.model.get_clip(clip_id) if clip_id else None
-        if clip is not None:
-            self.canvas.selected_track_id = clip.track_id
         self._sync_track_lock_button()
         if not selected or clip is None:
             self.selection_label.setText("クリップ未選択")

@@ -372,9 +372,9 @@ def test_track_lock_toggles_from_selected_track_and_is_undoable(qapp):
     assert editor.track_lock_button.text() == "トラックをロック解除"
 
     editor.undo()
-    assert not track.locked
+    assert not model.get_track(track.id).locked
     editor.redo()
-    assert track.locked
+    assert model.get_track(track.id).locked
 
     editor.close()
     editor.deleteLater()
@@ -397,8 +397,43 @@ def test_ripple_trim_shifts_following_clips_and_is_undoable(qapp):
     assert current.duration == pytest.approx(1.5)
     assert following.start == pytest.approx(2.5)
     editor.undo()
-    assert current.duration == pytest.approx(2.0)
-    assert following.start == pytest.approx(3.0)
+    assert model.get_clip(current.id).duration == pytest.approx(2.0)
+    assert model.get_clip(following.id).start == pytest.approx(3.0)
 
     editor.close()
     editor.deleteLater()
+
+
+
+def test_ctrl_and_shift_select_clips_on_same_track(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 1.0, start=0.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=2.0, asset_id="second")
+    third = model.add_clip(track.id, "video", "third", 1.0, start=4.0, asset_id="third")
+    editor = TimelineEditorWidget(model)
+
+    editor.canvas._select_clip_with_modifiers(first, Qt.KeyboardModifier.NoModifier)
+    editor.canvas._select_clip_with_modifiers(third, Qt.KeyboardModifier.ControlModifier)
+    assert editor.canvas.selected_clip_ids == {first.id, third.id}
+
+    editor.canvas._select_clip_with_modifiers(second, Qt.KeyboardModifier.ShiftModifier)
+    assert editor.canvas.selected_clip_ids == {first.id, second.id, third.id}
+    assert editor.selected_clip_id == second.id
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_locked_track_cannot_be_group_moved():
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 1.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=2.0, asset_id="second")
+    track.locked = True
+
+    with pytest.raises(Exception, match="Locked tracks"):
+        model.move_clips({
+            first.id: (1.0, track.id),
+            second.id: (3.0, track.id),
+        })

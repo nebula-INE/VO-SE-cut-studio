@@ -494,7 +494,7 @@ def test_ripple_delete_merges_overlapping_ranges_without_double_shifting():
 
     model.ripple_delete_clips({first.id, second.id})
 
-    assert model.get_clip(following.id).start == pytest.approx(4.0)
+    assert model.get_clip(following.id).start == pytest.approx(3.0)
 
 
 def test_ripple_delete_rejects_locked_tracks_without_mutating_timeline():

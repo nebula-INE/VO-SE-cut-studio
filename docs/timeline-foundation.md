@@ -4,9 +4,12 @@
 
 - Clip moves and trims snap to the project frame rate by default.
 - Beat-grid snapping takes priority when enabled.
-- Nearby playhead and clip edges act as magnetic alignment targets.
-- Undo/redo is available from the timeline toolbar and standard keyboard shortcuts.
-- Undo history stores bounded, non-destructive timeline snapshots and resets when another project is loaded.
+- Nearby playhead and visible clip edges act as magnetic alignment targets.
+- Ctrl/Cmd-click toggles multi-selection; Shift-click selects a range on the same track.
+- Selected clips move together horizontally and can be deleted together. Locked clips are preserved.
+- Track rows can be selected from their headers and locked/unlocked from the timeline toolbar.
+- Ripple delete closes selected time ranges on each affected track. The ripple-edit toggle also shifts following clips when a clip's right edge is trimmed.
+- Undo/redo is available from the timeline toolbar and standard keyboard shortcuts. Timeline snapshots include clip positions and track lock state.
 
 ## Automatic lip-sync preview
 

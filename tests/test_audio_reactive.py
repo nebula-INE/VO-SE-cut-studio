@@ -69,8 +69,10 @@ def test_audio_reactive_analysis_rejects_invalid_wav_and_duration(tmp_path):
 
     with pytest.raises(AudioReactiveError, match="PCM16ステレオ"):
         analyze_audio_file(mono_path)
+    stereo_path = tmp_path / "stereo.wav"
+    _write_stereo_tone(stereo_path, 440.0, duration=1.0)
     with pytest.raises(AudioReactiveError, match="最大"):
-        analyze_audio_file(mono_path, max_duration_seconds=0.5)
+        analyze_audio_file(stereo_path, max_duration_seconds=0.5)
 
 
 def test_audio_reactive_analysis_rejects_missing_file_and_invalid_fps(tmp_path):

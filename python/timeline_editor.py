@@ -144,9 +144,12 @@ class TimelineCanvas(QWidget):
             if candidate.id != exclude_clip_id:
                 targets.extend((candidate.start, candidate.end))
         nearest = min(targets, key=lambda target: abs(target - value))
-        tolerance = max(
-            0.5 / max(1.0, self.model.frame_rate),
-            8.0 / max(1, self.pixels_per_second),
+        tolerance = min(
+            0.15,
+            max(
+                0.5 / max(1.0, self.model.frame_rate),
+                8.0 / max(1, self.pixels_per_second),
+            ),
         )
         if abs(nearest - value) <= tolerance:
             value = nearest

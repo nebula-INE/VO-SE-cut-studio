@@ -58,7 +58,8 @@ class VideoPreviewWidget(QLabel):
 
         # --- リップシンクキャラクターまわりの状態 ---
         self._mouth_openness: float = 0.0
-        self._character_enabled: bool = False  # 最初にset_mouth_opennessが呼ばれたら有効化
+        self._character_enabled: bool = False  # キャラクター描画全体の有効状態
+        self._script_character_enabled: bool = False
         self._character_start_time: float = time.monotonic()  # 微動アニメーションの基準時刻
 
         # --- モーションキャプチャ(頭部トラッキング)の状態 ---
@@ -97,6 +98,7 @@ class VideoPreviewWidget(QLabel):
         有効化する(それまでは動画に何も重ねない)。
         """
         self._character_enabled = True
+        self._script_character_enabled = True
         self._mouth_openness = max(0.0, min(1.0, value))
         # 動画が一時停止中でも口の動きだけは画面に反映させる
         self._redraw()
@@ -107,6 +109,7 @@ class VideoPreviewWidget(QLabel):
         有効化する(モーションキャプチャだけを先に繋いだ場合にも動作する)。
         """
         self._character_enabled = True
+        self._script_character_enabled = True
         self._head_offset_x = offset_x
         self._head_offset_y = offset_y
         self._head_tilt_deg = tilt_deg
@@ -115,6 +118,7 @@ class VideoPreviewWidget(QLabel):
     def set_blend_shapes(self, blend_shapes: dict) -> None:
         """VMC由来のブレンドシェイプ(表情・まばたき・母音)を反映する。"""
         self._character_enabled = True
+        self._script_character_enabled = True
         self._blend_shapes = dict(blend_shapes)
         self._redraw()
 
@@ -122,6 +126,7 @@ class VideoPreviewWidget(QLabel):
         """音声解析(lipsync.py)由来の母音の重みを反映する。空dictで解除。"""
         self._vowels = dict(vowels)
         if self._character_enabled:
+            self._script_character_enabled = True
             self._redraw()
 
     def set_timeline_lipsync_state(self, state: dict | None) -> None:
@@ -130,7 +135,11 @@ class VideoPreviewWidget(QLabel):
             if self._timeline_lipsync_state is None:
                 return
             self._timeline_lipsync_state = None
-            if self._character_enabled:
+            self._character_enabled = self._script_character_enabled
+            if self._last_frame is None and not self._character_enabled:
+                self.setPixmap(QPixmap())
+                self.setText("動画が読み込まれていません")
+            else:
                 self._redraw()
             return
         try:
@@ -158,6 +167,7 @@ class VideoPreviewWidget(QLabel):
     def set_bone_transform(self, name: str, qx: float, qy: float, qz: float, qw: float) -> None:
         """Head以外のボーン(腕など)の回転を反映する。"""
         self._character_enabled = True
+        self._script_character_enabled = True
         self._bones[name] = (qx, qy, qz, qw)
         self._redraw()
 

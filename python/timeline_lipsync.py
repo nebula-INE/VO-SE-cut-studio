@@ -50,10 +50,10 @@ def timeline_lipsync_state(
             continue
         local_time = clip.source_time_at(position)
         gain = clip_volume_at(clip, position)
-        openness = min(1.0, max(0.0, mouth_openness_at(list(frames), local_time) * gain))
+        openness = min(1.0, max(0.0, mouth_openness_at(frames, local_time) * gain))
         vowels = {
             name: min(1.0, max(0.0, float(weight) * gain))
-            for name, weight in vowels_at(list(frames), local_time).items()
+            for name, weight in vowels_at(frames, local_time).items()
             if math.isfinite(float(weight))
         }
         total = sum(vowels.values())

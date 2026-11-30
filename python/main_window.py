@@ -1462,11 +1462,26 @@ class MainWindow(QMainWindow):
             clip_id: entry[1]
             for clip_id, entry in self._timeline_lipsync_cache.items()
         }
-        state = timeline_lipsync_state(
-            self.timeline_panel.model, timeline_seconds, frames
-        )
+        model = self.timeline_panel.model
+        state = timeline_lipsync_state(model, timeline_seconds, frames)
         self._timeline_lipsync_state = state
-        self.preview_panel.set_timeline_lipsync_state(state)
+        # Built-in 2D artwork is composited in the central preview; VRM clips
+        # receive the same state through the separate 3D expression channel.
+        builtin_2d_active = any(
+            clip.kind == "character"
+            and clip.enabled
+            and clip.asset_id is None
+            and clip.script_line_id == BUILTIN_2D_CHARACTER_ID
+            and clip.start <= timeline_seconds < clip.end
+            and (track := model.get_track(clip.track_id)) is not None
+            and track.kind in {"overlay", "other"}
+            and track.visible
+            and not track.muted
+            for clip in model.clips
+        )
+        self.preview_panel.set_timeline_lipsync_state(
+            state if builtin_2d_active else None
+        )
 
     def toggle_timeline_playback(self) -> None:
         """Start/pause the whole timeline, including projects with audio only."""

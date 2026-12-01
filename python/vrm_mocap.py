@@ -203,9 +203,12 @@ def merge_lipsync_expressions(
                 weight = float(vowels.get(vowel, vowels.get(vowel.lower(), 0.0)))
             except (TypeError, ValueError, OverflowError):
                 continue
-            if math.isfinite(weight):
+            # Missing/zero vowel weights should not create inactive presets.
+            # Keep the expression payload sparse so downstream VRM viewers do not
+            # receive four extra zero-valued mouth shapes on formant fallback.
+            if math.isfinite(weight) and weight > 0.0:
                 merged[preset] = max(
-                    merged.get(preset, 0.0), min(1.0, max(0.0, weight))
+                    merged.get(preset, 0.0), min(1.0, weight)
                 )
     if not any(merged.get(name, 0.0) > 0.0 for name in aliases.values()) and openness > 0.0:
         merged["aa"] = openness

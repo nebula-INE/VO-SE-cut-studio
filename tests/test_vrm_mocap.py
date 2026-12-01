@@ -129,3 +129,27 @@ def test_recording_decision_keeps_existing_2d_clip_and_adds_vrm_reference():
         has_vrm_character_clip=False,
         has_loaded_vrm_model=False,
     )
+
+
+
+def test_timeline_lipsync_merges_japanese_vowels_with_motion_expressions():
+    from vrm_mocap import merge_lipsync_expressions
+
+    result = merge_lipsync_expressions(
+        {"happy": 0.6, "aa": 0.2},
+        {"mouth_openness": 0.9, "vowels": {"I": 0.8, "O": 0.1}},
+    )
+    assert result["happy"] == pytest.approx(0.6)
+    assert result["aa"] == pytest.approx(0.2)
+    assert result["ih"] == pytest.approx(0.8)
+    assert result["oh"] == pytest.approx(0.1)
+
+
+def test_timeline_lipsync_uses_open_a_mouth_when_formants_are_unavailable():
+    from vrm_mocap import merge_lipsync_expressions
+
+    result = merge_lipsync_expressions(
+        {"happy": 0.5},
+        {"mouth_openness": 0.7, "vowels": {}},
+    )
+    assert result == {"happy": 0.5, "aa": 0.7}

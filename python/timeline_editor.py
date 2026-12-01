@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import Qt, QSize, QRectF, Signal, QSignalBlocker
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
@@ -30,6 +30,7 @@ class TimelineCanvas(QWidget):
     changed = Signal()
     playhead_changed = Signal(float)
     selection_changed = Signal(str)
+    track_selection_changed = Signal(str)
 
     LABEL_WIDTH = 132
     RULER_HEIGHT = 30
@@ -55,6 +56,12 @@ class TimelineCanvas(QWidget):
         self.pixels_per_second = 72
         self.playhead_seconds = 0.0
         self.selected_clip_id: str | None = None
+        self.selected_clip_ids: set[str] = set()
+        self._selection_anchor_clip_id: str | None = None
+        self.selected_track_id: str | None = None
+        self._drag_originals: dict[str, dict] = {}
+        self._ripple_originals: dict[str, float] = {}
+        self.ripple_edit_enabled = False
         self._drag_mode: str | None = None
         self._drag_clip_id: str | None = None
         self._drag_origin_x = 0.0
@@ -64,6 +71,7 @@ class TimelineCanvas(QWidget):
         self._drag_changed = False
         self.beat_grid: dict[str, float | int] | None = None
         self.snap_to_beats = False
+        self.frame_snap_enabled = True
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setMinimumSize(self.sizeHint())
@@ -82,10 +90,14 @@ class TimelineCanvas(QWidget):
 
     def set_model(self, model: TimelineModel) -> None:
         self.model = model
-        self.selected_clip_id = None
-        self.playhead_seconds = 0.0
+        self._set_selection(set(), None)
+        self.selected_track_id = None
+        self._selection_anchor_clip_id = None
         self._drag_mode = None
         self._drag_clip_id = None
+        self._drag_originals.clear()
+        self._ripple_originals.clear()
+        self.playhead_seconds = 0.0
         self.refresh()
 
     def set_playhead(self, seconds: float) -> None:
@@ -124,13 +136,85 @@ class TimelineCanvas(QWidget):
         )
         self.update()
 
-    def _snap_time(self, seconds: float) -> float:
+    def _snap_time(
+        self,
+        seconds: float,
+        *,
+        exclude_clip_id: str | None = None,
+        exclude_clip_ids: set[str] | None = None,
+    ) -> float:
+        """Snap to beat/frame boundaries, then magnetically align nearby edges."""
+        value = float(seconds)
         if self.snap_to_beats and self.beat_grid is not None:
             bpm = float(self.beat_grid["bpm"])
             interval = 60.0 / bpm
             offset = float(self.beat_grid["offset_seconds"])
-            return offset + round((seconds - offset) / interval) * interval
-        return round(seconds / 0.1) * 0.1
+            value = offset + round((value - offset) / interval) * interval
+            # Beat-grid alignment has priority over magnetic clip-edge snapping.
+            return max(0.0, value)
+        if self.frame_snap_enabled:
+            frame_rate = max(1.0, float(self.model.frame_rate))
+            value = round(value * frame_rate) / frame_rate
+
+        targets = [self.playhead_seconds]
+        for candidate in self.model.clips:
+            candidate_track = self.model.get_track(candidate.track_id)
+            if (
+                candidate.id != exclude_clip_id
+                and (exclude_clip_ids is None or candidate.id not in exclude_clip_ids)
+                and candidate.enabled
+                and candidate_track is not None
+                and candidate_track.visible
+            ):
+                targets.extend((candidate.start, candidate.end))
+        nearest = min(targets, key=lambda target: abs(target - value))
+        tolerance = min(
+            0.15,
+            max(
+                0.5 / max(1.0, self.model.frame_rate),
+                8.0 / max(1, self.pixels_per_second),
+            ),
+        )
+        if abs(nearest - value) <= tolerance:
+            value = nearest
+        return max(0.0, value)
+
+    def set_frame_snap_enabled(self, enabled: bool) -> None:
+        self.frame_snap_enabled = bool(enabled)
+        self.update()
+
+    def set_ripple_edit_enabled(self, enabled: bool) -> None:
+        self.ripple_edit_enabled = bool(enabled)
+
+    def _apply_ripple_trim(self, clip_id: str, new_duration: float) -> None:
+        clip = self.model.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError("Trimmed clip no longer exists")
+        original_duration = self._drag_originals.get(
+            clip_id, {"duration": self._original_duration}
+        )["duration"]
+        new_duration = max(MIN_CLIP_DURATION_SEC, float(new_duration))
+        delta = new_duration - float(original_duration)
+        for following_id, original_start in self._ripple_originals.items():
+            if original_start + delta < 0.0:
+                raise TimelineError("Ripple trim would move a clip before zero")
+            following = self.model.get_clip(following_id)
+            if following is None:
+                raise TimelineError("A following clip no longer exists")
+        original = self._drag_originals.get(clip_id, {})
+        if "fade_in" in original:
+            clip.fade_in = original["fade_in"]
+            clip.fade_out = original["fade_out"]
+        self.model.trim_clip(clip_id, duration=max(MIN_CLIP_DURATION_SEC, new_duration))
+        for following_id, original_start in self._ripple_originals.items():
+            following = self.model.get_clip(following_id)
+            if following is not None:
+                following.start = original_start + delta
+                following.auto_generated = False
+
+    def _originals_track_id(self) -> str | None:
+        original = self._drag_originals.get(self._drag_clip_id or "")
+        return original.get("track_id") if original else None
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -163,6 +247,8 @@ class TimelineCanvas(QWidget):
             painter.drawLine(0, y + self.ROW_HEIGHT - 1, self.width(), y + self.ROW_HEIGHT - 1)
             painter.setPen(QPen(QColor("#e2e8f0") if not track.locked else QColor("#7c8795")))
             painter.setFont(QFont("Sans Serif", 9, QFont.Weight.DemiBold))
+            if track.id == self.selected_track_id:
+                painter.fillRect(0, y, self.LABEL_WIDTH, self.ROW_HEIGHT, QColor("#2c3949"))
             painter.drawText(10, y + 25, track.name)
             painter.setPen(QPen(QColor("#8996a7")))
             painter.setFont(QFont("Sans Serif", 8))
@@ -205,7 +291,7 @@ class TimelineCanvas(QWidget):
             painter.setBrush(color if clip.enabled else color.darker(250))
             painter.setPen(QPen(color.lighter(145), 1))
             painter.drawRoundedRect(rect, 5, 5)
-            if clip.id == self.selected_clip_id:
+            if clip.id in self.selected_clip_ids:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor("#f5d76e"), 2))
                 painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 5, 5)
@@ -235,32 +321,71 @@ class TimelineCanvas(QWidget):
         self.setFocus()
         x = float(event.position().x())
         y = float(event.position().y())
-        clip, rect = self._clip_at(x, y)
-        if clip is None or rect is None:
-            if x >= self.LABEL_WIDTH:
-                self.playhead_seconds = max(
-                    0.0,
-                    self._snap_time((x - self.LABEL_WIDTH) / self.pixels_per_second),
-                )
-                self.playhead_changed.emit(self.playhead_seconds)
+        if x < self.LABEL_WIDTH:
+            track = self._track_at_y(y)
+            if track is not None:
+                self.selected_track_id = track.id
+                self.track_selection_changed.emit(track.id)
                 self.update()
-            self._set_selected_clip(None)
             self._drag_mode = None
             return
 
-        self._set_selected_clip(clip.id)
+        clip, rect = self._clip_at(x, y)
+        if clip is None or rect is None:
+            self.playhead_seconds = max(
+                0.0,
+                self._snap_time((x - self.LABEL_WIDTH) / self.pixels_per_second),
+            )
+            self.playhead_changed.emit(self.playhead_seconds)
+            self._set_selection(set(), None)
+            self._drag_mode = None
+            self.update()
+            return
+
+        self._select_clip_with_modifiers(clip, event.modifiers())
+        # Ctrl-click on an already selected clip toggles it off; do not start a drag.
+        if clip.id not in self.selected_clip_ids:
+            return
         track = self.model.get_track(clip.track_id)
         if track is None or track.locked:
             return
+        self.selected_track_id = track.id
+        self.track_selection_changed.emit(track.id)
         self._drag_clip_id = clip.id
         self._drag_origin_x = x
         self._original_start = clip.start
         self._original_duration = clip.duration
         self._original_source_in = clip.source_in
+        self._drag_originals = {}
+        for selected_id in self.selected_clip_ids:
+            selected = self.model.get_clip(selected_id)
+            selected_track = self.model.get_track(selected.track_id) if selected is not None else None
+            if selected is None or selected_track is None or selected_track.locked:
+                self._drag_originals = {}
+                self._drag_clip_id = None
+                return
+            self._drag_originals[selected.id] = {
+                "start": selected.start,
+                "duration": selected.duration,
+                "source_in": selected.source_in,
+                "fade_in": selected.fade_in,
+                "fade_out": selected.fade_out,
+                "track_id": selected.track_id,
+            }
         if x - rect.left() <= self.HANDLE_WIDTH:
             self._drag_mode = "trim_left"
         elif rect.right() - x <= self.HANDLE_WIDTH:
             self._drag_mode = "trim_right"
+            self._ripple_originals = {}
+            if self.ripple_edit_enabled:
+                original_end = clip.end
+                self._ripple_originals = {
+                    item.id: item.start
+                    for item in self.model.clips
+                    if item.id != clip.id
+                    and item.track_id == clip.track_id
+                    and item.start >= original_end - 1e-9
+                }
         else:
             self._drag_mode = "move"
         self._drag_changed = False
@@ -278,25 +403,48 @@ class TimelineCanvas(QWidget):
         ) / self.pixels_per_second
         try:
             if self._drag_mode == "move":
-                target_track = self._track_at_y(float(event.position().y()))
-                track_id = target_track.id if target_track is not None and not target_track.locked else clip.track_id
-                snapped_start = max(0.0, self._snap_time(self._original_start + delta))
-                self.model.move_clip(
-                    clip.id,
-                    snapped_start,
-                    track_id=track_id,
-                    snap_seconds=None,
+                snapped_start = self._snap_time(
+                    self._original_start + delta,
+                    exclude_clip_ids=set(self._drag_originals),
                 )
+                snapped_delta = snapped_start - self._original_start
+                target_track = self._track_at_y(float(event.position().y()))
+                row_delta = 0
+                if target_track is not None:
+                    origin_track_id = self._originals_track_id()
+                    origin_track = self.model.get_track(origin_track_id or "")
+                    if origin_track is not None:
+                        row_delta = (
+                            self.model.tracks.index(target_track)
+                            - self.model.tracks.index(origin_track)
+                        )
+                moves = {}
+                for selected_id, original in self._drag_originals.items():
+                    destination_track_id = original["track_id"]
+                    if row_delta:
+                        origin = self.model.get_track(destination_track_id)
+                        if origin is None:
+                            raise TimelineError("Source track no longer exists")
+                        destination_index = self.model.tracks.index(origin) + row_delta
+                        if not 0 <= destination_index < len(self.model.tracks):
+                            raise TimelineError("移動先に対応するトラックがありません")
+                        destination_track_id = self.model.tracks[destination_index].id
+                    moves[selected_id] = (
+                        max(0.0, original["start"] + snapped_delta),
+                        destination_track_id,
+                    )
+                self.model.move_clips(moves)
             elif self._drag_mode == "trim_right":
                 snapped_end = self._snap_time(
-                    self._original_start + self._original_duration + delta
+                    self._original_start + self._original_duration + delta,
+                    exclude_clip_id=clip.id,
                 )
-                self.model.trim_clip(
-                    clip.id,
-                    duration=max(MIN_CLIP_DURATION_SEC, snapped_end - self._original_start),
+                new_duration = max(
+                    MIN_CLIP_DURATION_SEC, snapped_end - self._original_start
                 )
+                self._apply_ripple_trim(clip.id, new_duration)
             elif self._drag_mode == "trim_left":
-                snapped_start = self._snap_time(self._original_start + delta)
+                snapped_start = self._snap_time(self._original_start + delta, exclude_clip_id=clip.id)
                 adjusted_delta = snapped_start - self._original_start
                 minimum_delta = max(-self._original_source_in, -self._original_start)
                 maximum_delta = self._original_duration - MIN_CLIP_DURATION_SEC
@@ -310,7 +458,7 @@ class TimelineCanvas(QWidget):
                     source_in=new_source_in,
                     duration=new_duration,
                 )
-        except TimelineError:
+        except (TimelineError, ValueError):
             return
         self._drag_changed = True
         self.update()
@@ -323,38 +471,69 @@ class TimelineCanvas(QWidget):
         self._drag_mode = None
         self._drag_clip_id = None
         self._drag_changed = False
+        self._drag_originals.clear()
+        self._ripple_originals.clear()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        modifiers = event.modifiers()
+        if event.key() == Qt.Key.Key_A and (
+            modifiers & (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.MetaModifier
+            )
+        ):
+            self._set_selection(
+                {clip.id for clip in self.model.clips},
+                self.model.clips[0].id if self.model.clips else None,
+            )
+            return
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            clip = self.model.get_clip(self.selected_clip_id or "")
-            track = self.model.get_track(clip.track_id) if clip is not None else None
-            if clip is not None and track is not None and not track.locked:
-                if self.model.remove_clip(clip.id):
-                    self._set_selected_clip(None)
-                    self.refresh()
-                    self.changed.emit()
-                    return
+            selected_ids = self.selected_clip_ids or (
+                {self.selected_clip_id} if self.selected_clip_id else set()
+            )
+            removable = []
+            for clip_id in selected_ids:
+                clip = self.model.get_clip(clip_id)
+                track = self.model.get_track(clip.track_id) if clip is not None else None
+                if clip is not None and track is not None and not track.locked:
+                    removable.append(clip_id)
+            if removable:
+                for clip_id in removable:
+                    self.model.remove_clip(clip_id)
+                self._set_selection(set(), None)
+                self.refresh()
+                self.changed.emit()
+                return
         elif event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-            clip = self.model.get_clip(self.selected_clip_id or "")
-            if clip is not None:
-                direction = -1.0 if event.key() == Qt.Key.Key_Left else 1.0
-                track = self.model.get_track(clip.track_id)
-                if track is not None and not track.locked:
-                    try:
-                        if self.snap_to_beats and self.beat_grid is not None:
-                            interval = 60.0 / float(self.beat_grid["bpm"])
-                            offset = float(self.beat_grid["offset_seconds"])
-                            beat_position = (clip.start - offset) / interval
-                            if direction > 0:
-                                beat_index = math.floor(beat_position + 1e-9) + 1
-                            else:
-                                beat_index = math.ceil(beat_position - 1e-9) - 1
-                            target_start = offset + beat_index * interval
-                        else:
-                            target_start = clip.start + direction / self.model.frame_rate
-                        self.model.move_clip(
-                            clip.id, target_start, snap_seconds=None
+            selected_ids = self.selected_clip_ids or (
+                {self.selected_clip_id} if self.selected_clip_id else set()
+            )
+            clips = [self.model.get_clip(clip_id) for clip_id in selected_ids]
+            clips = [clip for clip in clips if clip is not None]
+            if clips and all(
+                (track := self.model.get_track(clip.track_id)) is not None
+                and not track.locked for clip in clips
+            ):
+                primary = self.model.get_clip(self.selected_clip_id or "")
+                if primary is not None:
+                    direction = -1.0 if event.key() == Qt.Key.Key_Left else 1.0
+                    if self.snap_to_beats and self.beat_grid is not None:
+                        interval = 60.0 / float(self.beat_grid["bpm"])
+                        offset = float(self.beat_grid["offset_seconds"])
+                        beat_position = (primary.start - offset) / interval
+                        beat_index = (
+                            math.floor(beat_position + 1e-9) + 1
+                            if direction > 0 else math.ceil(beat_position - 1e-9) - 1
                         )
+                        target_start = offset + beat_index * interval
+                    else:
+                        target_start = primary.start + direction / self.model.frame_rate
+                    delta = target_start - primary.start
+                    try:
+                        self.model.move_clips({
+                            clip.id: (clip.start + delta, clip.track_id)
+                            for clip in clips
+                        })
                         self.refresh()
                         self.changed.emit()
                     except TimelineError:
@@ -362,12 +541,63 @@ class TimelineCanvas(QWidget):
                 return
         super().keyPressEvent(event)
 
-    def _set_selected_clip(self, clip_id: str | None) -> None:
-        if self.selected_clip_id == clip_id:
-            return
-        self.selected_clip_id = clip_id
-        self.selection_changed.emit(clip_id or "")
+    def _set_selection(self, clip_ids: set[str], active_clip_id: str | None) -> None:
+        valid_ids = {clip.id for clip in self.model.clips}
+        normalized = set(clip_ids) & valid_ids
+        if active_clip_id not in normalized:
+            active_clip_id = next(
+                (clip.id for clip in self.model.clips if clip.id in normalized),
+                None,
+            )
+        changed = normalized != self.selected_clip_ids or active_clip_id != self.selected_clip_id
+        self.selected_clip_ids = normalized
+        self.selected_clip_id = active_clip_id
+        active = self.model.get_clip(active_clip_id or "")
+        if active is not None:
+            self.selected_track_id = active.track_id
+        if changed:
+            self.selection_changed.emit(active_clip_id or "")
         self.update()
+
+    def _select_clip_with_modifiers(self, clip: TimelineClip, modifiers) -> None:
+        control = bool(
+            modifiers & (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.MetaModifier
+            )
+        )
+        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        if control:
+            selected = set(self.selected_clip_ids)
+            if clip.id in selected:
+                selected.remove(clip.id)
+                active = next(
+                    (item.id for item in reversed(self.model.clips) if item.id in selected),
+                    None,
+                )
+                self._set_selection(selected, active)
+            else:
+                selected.add(clip.id)
+                self._set_selection(selected, clip.id)
+            return
+        if shift and self._selection_anchor_clip_id is not None:
+            anchor = self.model.get_clip(self._selection_anchor_clip_id)
+            if anchor is not None and anchor.track_id == clip.track_id:
+                ordered = sorted(
+                    (item for item in self.model.clips if item.track_id == clip.track_id),
+                    key=lambda item: (item.start, item.id),
+                )
+                indexes = {item.id: index for index, item in enumerate(ordered)}
+                left, right = sorted((indexes[anchor.id], indexes[clip.id]))
+                self._set_selection({item.id for item in ordered[left:right + 1]}, clip.id)
+                return
+        if clip.id not in self.selected_clip_ids or len(self.selected_clip_ids) <= 1:
+            self._set_selection({clip.id}, clip.id)
+        self._selection_anchor_clip_id = clip.id
+
+    def _set_selected_clip(self, clip_id: str | None) -> None:
+        self._set_selection({clip_id} if clip_id else set(), clip_id)
+        self._selection_anchor_clip_id = clip_id
 
 
 class TimelineEditorWidget(QWidget):
@@ -384,6 +614,11 @@ class TimelineEditorWidget(QWidget):
         super().__init__()
         self.model = model or TimelineModel.create_default()
         self.beat_grid_config: dict[str, float | int | bool] | None = None
+        self._undo_history: list[dict] = []
+        self._redo_history: list[dict] = []
+        self._history_restoring = False
+        self._history_current_state = self.model.to_dict()
+        self._history_limit = 100
 
         self.playback_button = QPushButton("▶ 再生")
         self.stop_playback_button = QPushButton("■ 停止")
@@ -395,6 +630,19 @@ class TimelineEditorWidget(QWidget):
         self.zoom_in_button = QPushButton("＋")
         self.beat_snap_checkbox = QCheckBox("拍スナップ")
         self.beat_snap_checkbox.setEnabled(False)
+        self.frame_snap_checkbox = QCheckBox("フレーム吸着")
+        self.frame_snap_checkbox.setChecked(True)
+        self.frame_snap_checkbox.setToolTip("移動・トリミングをタイムラインのフレーム単位に合わせます")
+        self.undo_button = QPushButton("↶ 元に戻す")
+        self.redo_button = QPushButton("↷ やり直す")
+        self.undo_button.setEnabled(False)
+        self.redo_button.setEnabled(False)
+        self.track_lock_button = QPushButton("トラックをロック")
+        self.track_lock_button.setEnabled(False)
+        self.ripple_edit_checkbox = QCheckBox("リップル編集")
+        self.ripple_edit_checkbox.setToolTip("右端をトリミングすると、後続クリップを同じ量だけ移動します")
+        self.ripple_delete_button = QPushButton("リップル削除")
+        self.ripple_delete_button.setEnabled(False)
         self.selection_label = QLabel("クリップ未選択")
         self.status_label = QLabel("ドラッグ: 移動／左右端: トリム")
 
@@ -465,6 +713,12 @@ class TimelineEditorWidget(QWidget):
         toolbar.addWidget(self.zoom_out_button)
         toolbar.addWidget(self.zoom_in_button)
         toolbar.addWidget(self.beat_snap_checkbox)
+        toolbar.addWidget(self.frame_snap_checkbox)
+        toolbar.addWidget(self.undo_button)
+        toolbar.addWidget(self.redo_button)
+        toolbar.addWidget(self.ripple_edit_checkbox)
+        toolbar.addWidget(self.ripple_delete_button)
+        toolbar.addWidget(self.track_lock_button)
         toolbar.addWidget(self.selection_label)
         toolbar.addStretch(1)
         toolbar.addWidget(self.status_label)
@@ -510,6 +764,7 @@ class TimelineEditorWidget(QWidget):
         self.canvas.changed.connect(self._on_canvas_changed)
         self.canvas.playhead_changed.connect(self._on_playhead_changed)
         self.canvas.selection_changed.connect(self._on_selection_changed)
+        self.canvas.track_selection_changed.connect(self._on_track_selection_changed)
         self.playback_button.clicked.connect(self.playback_toggle_requested.emit)
         self.stop_playback_button.clicked.connect(self.playback_stop_requested.emit)
         self.add_clip_button.clicked.connect(self.add_clip_requested.emit)
@@ -519,6 +774,22 @@ class TimelineEditorWidget(QWidget):
         self.zoom_out_button.clicked.connect(lambda: self._zoom(-12))
         self.zoom_in_button.clicked.connect(lambda: self._zoom(12))
         self.beat_snap_checkbox.toggled.connect(self._on_beat_snap_toggled)
+        self.frame_snap_checkbox.toggled.connect(self.canvas.set_frame_snap_enabled)
+        self.undo_button.clicked.connect(self.undo)
+        self.redo_button.clicked.connect(self.redo)
+        self.undo_shortcut = QShortcut(QKeySequence.StandardKey.Undo, self)
+        self.redo_shortcut = QShortcut(QKeySequence.StandardKey.Redo, self)
+        self.redo_alternate_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        for shortcut in (self.undo_shortcut, self.redo_shortcut, self.redo_alternate_shortcut):
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.undo_shortcut.activated.connect(self.undo)
+        self.redo_shortcut.activated.connect(self.redo)
+        self.redo_alternate_shortcut.activated.connect(self.redo)
+        self.canvas.set_frame_snap_enabled(self.frame_snap_checkbox.isChecked())
+        self.ripple_edit_checkbox.toggled.connect(self.canvas.set_ripple_edit_enabled)
+        self.ripple_delete_button.clicked.connect(self.ripple_delete_selected)
+        self.track_lock_button.clicked.connect(self.toggle_selected_track_lock)
+        self.changed.connect(self._capture_history)
         self.volume_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_in_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_out_spinbox.valueChanged.connect(self._apply_audio_controls)
@@ -527,6 +798,65 @@ class TimelineEditorWidget(QWidget):
         self.position_y_spinbox.valueChanged.connect(self._apply_character_controls)
         self.character_scale_spinbox.valueChanged.connect(self._apply_character_controls)
         self.character_rotation_spinbox.valueChanged.connect(self._apply_character_controls)
+
+    def _sync_history_controls(self) -> None:
+        self.undo_button.setEnabled(bool(self._undo_history))
+        self.redo_button.setEnabled(bool(self._redo_history))
+
+    def _capture_history(self) -> None:
+        if self._history_restoring:
+            return
+        try:
+            snapshot = self.model.to_dict()
+        except TimelineError:
+            return
+        if snapshot == self._history_current_state:
+            return
+        self._undo_history.append(self._history_current_state)
+        if len(self._undo_history) > self._history_limit:
+            del self._undo_history[0]
+        self._history_current_state = snapshot
+        self._redo_history.clear()
+        self._sync_history_controls()
+
+    def _restore_history(self, snapshot: dict) -> None:
+        restored = TimelineModel.from_dict(snapshot)
+        selected_id = self.selected_clip_id
+        self.model.tracks = restored.tracks
+        self.model.clips = restored.clips
+        self.model.frame_rate = restored.frame_rate
+        self.canvas.model = self.model
+        selected_ids = set(self.canvas.selected_clip_ids)
+        active_id = self.selected_clip_id
+        track_id = self.canvas.selected_track_id
+        self.canvas._set_selection(selected_ids, active_id)
+        if track_id and self.model.get_track(track_id) is not None:
+            self.canvas.selected_track_id = track_id
+        else:
+            self.canvas.selected_track_id = None
+        self._sync_track_lock_button()
+        self._history_restoring = True
+        try:
+            self.refresh()
+            self.changed.emit()
+        finally:
+            self._history_restoring = False
+        self._history_current_state = self.model.to_dict()
+        self._sync_history_controls()
+
+    def undo(self) -> None:
+        if not self._undo_history:
+            return
+        target = self._undo_history.pop()
+        self._redo_history.append(self._history_current_state)
+        self._restore_history(target)
+
+    def redo(self) -> None:
+        if not self._redo_history:
+            return
+        target = self._redo_history.pop()
+        self._undo_history.append(self._history_current_state)
+        self._restore_history(target)
 
     def set_beat_grid_config(self, config: dict | None) -> None:
         normalized = None
@@ -579,21 +909,72 @@ class TimelineEditorWidget(QWidget):
     def _on_playhead_changed(self, seconds: float) -> None:
         self.playhead_changed.emit(seconds)
 
+    def _on_track_selection_changed(self, track_id: str) -> None:
+        self.canvas.selected_track_id = track_id or None
+        self._sync_track_lock_button()
+        self.canvas.update()
+
+    def _sync_track_lock_button(self) -> None:
+        track = self.model.get_track(self.canvas.selected_track_id or "")
+        self.track_lock_button.setEnabled(track is not None)
+        self.track_lock_button.setText(
+            "トラックをロック解除"
+            if track is not None and track.locked else "トラックをロック"
+        )
+
+    def toggle_selected_track_lock(self) -> None:
+        track = self.model.get_track(self.canvas.selected_track_id or "")
+        if track is None:
+            self.status_label.setText("ロックするトラックを選択してください")
+            return
+        track.locked = not track.locked
+        self._sync_track_lock_button()
+        self._on_selection_changed(self.selected_clip_id or "")
+        self.canvas.update()
+        self.changed.emit()
+        self.status_label.setText(
+            f"トラック「{track.name}」を"
+            + ("ロックしました" if track.locked else "ロック解除しました")
+        )
+
     def _on_selection_changed(self, clip_id: str) -> None:
+        selected = [
+            self.model.get_clip(item_id)
+            for item_id in self.canvas.selected_clip_ids
+        ]
+        selected = [clip for clip in selected if clip is not None]
         clip = self.model.get_clip(clip_id) if clip_id else None
-        if clip is None:
+        self._sync_track_lock_button()
+        if not selected or clip is None:
             self.selection_label.setText("クリップ未選択")
             self.split_button.setEnabled(False)
             self.delete_button.setEnabled(False)
+            self.ripple_delete_button.setEnabled(False)
             self._sync_audio_controls(None, False)
             self._sync_character_controls(None, False)
             return
+
+        unlocked = [
+            item for item in selected
+            if (track := self.model.get_track(item.track_id)) is not None
+            and not track.locked
+        ]
+        if len(selected) > 1:
+            self.selection_label.setText(f"{len(selected)}個のクリップを選択")
+            self.split_button.setEnabled(False)
+            self.delete_button.setEnabled(bool(unlocked))
+            self.ripple_delete_button.setEnabled(bool(unlocked))
+            self._sync_audio_controls(None, False)
+            self._sync_character_controls(None, False)
+            return
+
         track = self.model.get_track(clip.track_id)
         locked = track is None or track.locked
         suffix = "  [LOCKED]" if locked else ""
         self.selection_label.setText(f"{clip.name}  {clip.start:.2f}s–{clip.end:.2f}s{suffix}")
         self.split_button.setEnabled(not locked)
         self.delete_button.setEnabled(not locked)
+        self.ripple_delete_button.setEnabled(not locked)
         self._sync_audio_controls(
             clip,
             not locked and track is not None and track.kind == "audio"
@@ -707,6 +1088,11 @@ class TimelineEditorWidget(QWidget):
     def set_model(self, model: TimelineModel) -> None:
         self.model = model
         self.canvas.set_model(model)
+        self._sync_track_lock_button()
+        self._undo_history.clear()
+        self._redo_history.clear()
+        self._history_current_state = self.model.to_dict()
+        self._sync_history_controls()
         self._on_selection_changed("")
 
     def refresh(self) -> None:
@@ -721,6 +1107,9 @@ class TimelineEditorWidget(QWidget):
 
     def split_selected_at_playhead(self) -> None:
         clip_id = self.selected_clip_id
+        if len(self.canvas.selected_clip_ids) > 1:
+            self.status_label.setText("分割するクリップを1つだけ選択してください")
+            return
         if clip_id is None:
             self.status_label.setText("分割するクリップを選択してください")
             return
@@ -740,19 +1129,63 @@ class TimelineEditorWidget(QWidget):
         self.status_label.setText("クリップを分割しました")
 
     def delete_selected(self) -> None:
-        clip_id = self.selected_clip_id
-        if clip_id is None:
+        selected_ids = set(self.canvas.selected_clip_ids)
+        if not selected_ids and self.selected_clip_id:
+            selected_ids.add(self.selected_clip_id)
+        removable = []
+        skipped = 0
+        for clip_id in selected_ids:
+            clip = self.model.get_clip(clip_id)
+            track = self.model.get_track(clip.track_id) if clip is not None else None
+            if clip is None:
+                continue
+            if track is None or track.locked:
+                skipped += 1
+            else:
+                removable.append(clip_id)
+        if not removable:
+            self.status_label.setText("選択クリップはロックされているか、存在しません")
             return
-        selected_clip = self.model.get_clip(clip_id)
-        selected_track = self.model.get_track(selected_clip.track_id) if selected_clip else None
-        if selected_track is None or selected_track.locked:
-            self.status_label.setText("ロックされたトラックのクリップは削除できません")
-            return
-        self.model.remove_clip(clip_id)
-        self.canvas._set_selected_clip(None)
+        for clip_id in removable:
+            self.model.remove_clip(clip_id)
+        self.canvas._set_selection(set(), None)
         self.refresh()
         self.changed.emit()
-        self.status_label.setText("クリップを削除しました")
+        self.status_label.setText(
+            f"{len(removable)}個のクリップを削除しました"
+            + (f"（ロック中の{skipped}個は保持）" if skipped else "")
+        )
+
+    def ripple_delete_selected(self) -> None:
+        selected_ids = set(self.canvas.selected_clip_ids)
+        if not selected_ids and self.selected_clip_id:
+            selected_ids.add(self.selected_clip_id)
+        removable = []
+        skipped = 0
+        for clip_id in selected_ids:
+            clip = self.model.get_clip(clip_id)
+            track = self.model.get_track(clip.track_id) if clip is not None else None
+            if clip is None:
+                continue
+            if track is None or track.locked:
+                skipped += 1
+            else:
+                removable.append(clip_id)
+        if not removable:
+            self.status_label.setText("リップル削除できるクリップがありません")
+            return
+        try:
+            removed = self.model.ripple_delete_clips(removable)
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        self.canvas._set_selection(set(), None)
+        self.refresh()
+        self.changed.emit()
+        self.status_label.setText(
+            f"{len(removed)}個をリップル削除しました"
+            + (f"（ロック中の{skipped}個は保持）" if skipped else "")
+        )
 
     def add_clip(
         self,

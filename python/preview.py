@@ -58,7 +58,8 @@ class VideoPreviewWidget(QLabel):
 
         # --- リップシンクキャラクターまわりの状態 ---
         self._mouth_openness: float = 0.0
-        self._character_enabled: bool = False  # 最初にset_mouth_opennessが呼ばれたら有効化
+        self._character_enabled: bool = False  # キャラクター描画全体の有効状態
+        self._script_character_enabled: bool = False
         self._character_start_time: float = time.monotonic()  # 微動アニメーションの基準時刻
 
         # --- モーションキャプチャ(頭部トラッキング)の状態 ---
@@ -69,6 +70,8 @@ class VideoPreviewWidget(QLabel):
         # --- 表情・母音・全身ボーンの状態 ---
         self._blend_shapes: dict[str, float] = {}
         self._vowels: dict[str, float] = {}
+        # Timeline lip-sync temporarily overrides script-preview mouth data.
+        self._timeline_lipsync_state: dict | None = None
         self._bones: dict[str, tuple[float, float, float, float]] = {}
         self._character_visible: bool = True  # 3Dモードでは2Dキャラを隠す
         self._blank_frame: np.ndarray | None = None  # 動画未読込時の下地
@@ -95,6 +98,7 @@ class VideoPreviewWidget(QLabel):
         有効化する(それまでは動画に何も重ねない)。
         """
         self._character_enabled = True
+        self._script_character_enabled = True
         self._mouth_openness = max(0.0, min(1.0, value))
         # 動画が一時停止中でも口の動きだけは画面に反映させる
         self._redraw()
@@ -105,6 +109,7 @@ class VideoPreviewWidget(QLabel):
         有効化する(モーションキャプチャだけを先に繋いだ場合にも動作する)。
         """
         self._character_enabled = True
+        self._script_character_enabled = True
         self._head_offset_x = offset_x
         self._head_offset_y = offset_y
         self._head_tilt_deg = tilt_deg
@@ -113,6 +118,7 @@ class VideoPreviewWidget(QLabel):
     def set_blend_shapes(self, blend_shapes: dict) -> None:
         """VMC由来のブレンドシェイプ(表情・まばたき・母音)を反映する。"""
         self._character_enabled = True
+        self._script_character_enabled = True
         self._blend_shapes = dict(blend_shapes)
         self._redraw()
 
@@ -120,11 +126,48 @@ class VideoPreviewWidget(QLabel):
         """音声解析(lipsync.py)由来の母音の重みを反映する。空dictで解除。"""
         self._vowels = dict(vowels)
         if self._character_enabled:
+            self._script_character_enabled = True
             self._redraw()
+
+    def set_timeline_lipsync_state(self, state: dict | None) -> None:
+        """Apply timeline mouth data without overwriting script-preview state."""
+        if state is None:
+            if self._timeline_lipsync_state is None:
+                return
+            self._timeline_lipsync_state = None
+            self._character_enabled = self._script_character_enabled
+            if self._last_frame is None and not self._character_enabled:
+                self.setPixmap(QPixmap())
+                self.setText("動画が読み込まれていません")
+            else:
+                self._redraw()
+            return
+        try:
+            openness = float(state.get("mouth_openness", 0.0))
+            raw_vowels = state.get("vowels", {})
+            if not np.isfinite(openness) or not isinstance(raw_vowels, dict):
+                return
+            vowels = {}
+            for name, weight in raw_vowels.items():
+                value = float(weight)
+                if np.isfinite(value):
+                    vowels[str(name)] = min(1.0, max(0.0, value))
+        except (TypeError, ValueError, OverflowError):
+            return
+        normalized = {
+            "mouth_openness": min(1.0, max(0.0, openness)),
+            "vowels": vowels,
+        }
+        if normalized == self._timeline_lipsync_state:
+            return
+        self._timeline_lipsync_state = normalized
+        self._character_enabled = True
+        self._redraw()
 
     def set_bone_transform(self, name: str, qx: float, qy: float, qz: float, qw: float) -> None:
         """Head以外のボーン(腕など)の回転を反映する。"""
         self._character_enabled = True
+        self._script_character_enabled = True
         self._bones[name] = (qx, qy, qz, qw)
         self._redraw()
 
@@ -179,14 +222,20 @@ class VideoPreviewWidget(QLabel):
     def _draw_character(self, pixmap: QPixmap) -> None:
         """リップシンクキャラクターを、フレーム画像(元解像度)の左下に重ねる。"""
         time_sec = time.monotonic() - self._character_start_time
+        lipsync_state = self._timeline_lipsync_state
+        mouth_openness = (
+            lipsync_state["mouth_openness"]
+            if lipsync_state is not None else self._mouth_openness
+        )
+        vowels = lipsync_state["vowels"] if lipsync_state is not None else self._vowels
         character_img = render_character_frame(
-            mouth_openness=self._mouth_openness,
+            mouth_openness=mouth_openness,
             time_sec=time_sec,
             head_offset_x=self._head_offset_x,
             head_offset_y=self._head_offset_y,
             head_tilt_deg=self._head_tilt_deg,
             blend_shapes=self._blend_shapes,
-            vowels=self._vowels,
+            vowels=vowels,
             bones=self._bones,
         )
 
@@ -405,6 +454,9 @@ class PreviewPanel(QWidget):
     def set_vowels(self, vowels: dict) -> None:
         """音声解析由来の母音の重みを映像上のキャラクターに反映する。"""
         self.preview.set_vowels(vowels)
+
+    def set_timeline_lipsync_state(self, state: dict | None) -> None:
+        self.preview.set_timeline_lipsync_state(state)
 
     def set_bone_transform(self, name: str, qx: float, qy: float, qz: float, qw: float) -> None:
         """Head以外のボーン(腕など)の回転を映像上のキャラクターに反映する。"""

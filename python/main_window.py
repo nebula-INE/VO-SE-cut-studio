@@ -45,6 +45,8 @@ from timeline_track_selection import select_timeline_asset_track
 from script_timeline_sync import sync_generated_subtitle_clips
 from timeline_model import TimelineError, TimelineModel
 from timeline_audio import TimelineAudioPlayback
+from lipsync import extract_lipsync_frames
+from timeline_lipsync import timeline_lipsync_state
 from timeline_audio_render import (
     render_timeline_audio,
     timeline_audio_clips,
@@ -270,6 +272,36 @@ class _BeatAnalysisTask(QRunnable):
         self.signals.finished.emit(result)
 
 
+class _TimelineLipSyncAnalysisTask(QRunnable):
+    """Analyze voice WAV files away from the GUI thread for live timeline preview."""
+
+    def __init__(self, requests: list[tuple[str, str, tuple]], generation: int, frame_rate: float):
+        super().__init__()
+        self.requests = list(requests)
+        self.generation = generation
+        self.frame_rate = frame_rate
+        self.signals = _TimelineAudioRenderSignals()
+
+    def run(self) -> None:
+        results = {}
+        errors = []
+        for clip_id, path, signature in self.requests:
+            try:
+                with wave.open(path, "rb") as source:
+                    if source.getsampwidth() != 2:
+                        raise ValueError("自動リップシンクは16bit PCM WAVに対応しています")
+                frames = extract_lipsync_frames(path, fps=self.frame_rate)
+            except Exception as exc:
+                frames = []
+                errors.append(f"{Path(path).name}: {exc}")
+            results[clip_id] = (signature, frames)
+        self.signals.finished.emit({
+            "generation": self.generation,
+            "results": results,
+            "errors": errors,
+        })
+
+
 class _TimelineAudioVideoExportTask(QRunnable):
     """Render the timeline mix and mux it into an existing composed video."""
 
@@ -447,6 +479,11 @@ class MainWindow(QMainWindow):
         self._pending_generated_audio: dict[str, tuple[str, str]] = {}
         self._motion_capture_recorder = MotionCaptureRecorder()
         self._vrm_motion_cache: dict[str, tuple[str, int, list[dict]]] = {}
+        self._timeline_lipsync_cache: dict[str, tuple[tuple, list]] = {}
+        self._timeline_lipsync_state: dict | None = None
+        self._timeline_lipsync_generation = 0
+        self._timeline_lipsync_task: _TimelineLipSyncAnalysisTask | None = None
+        self._timeline_lipsync_retry = False
         self._motion_capture_timer = QTimer(self)
         self._motion_capture_timer.setInterval(round(1000 / MOTION_CAPTURE_FRAME_RATE))
         self._motion_capture_timer.timeout.connect(self._capture_motion_frame)
@@ -474,6 +511,8 @@ class MainWindow(QMainWindow):
         self._beat_analysis_pool = QThreadPool(self)
         self._beat_analysis_pool.setMaxThreadCount(1)
         self._beat_analysis_task: _BeatAnalysisTask | None = None
+        self._lipsync_analysis_pool = QThreadPool(self)
+        self._lipsync_analysis_pool.setMaxThreadCount(1)
         self._audio_render_task: _TimelineAudioRenderTask | None = None
         self._audio_video_export_task: _TimelineAudioVideoExportTask | None = None
         self._timeline_video_export_task: _TimelineFullVideoExportTask | None = None
@@ -1033,6 +1072,8 @@ class MainWindow(QMainWindow):
             self._remove_autosave_file(previous_autosave)
         self._discard_pending = False
         self._project_dirty = False
+        self._reset_timeline_lipsync_cache()
+        self._queue_timeline_lipsync_analysis()
         self._refresh_window_title()
         self.statusBar().showMessage("新しいプロジェクトを作成しました", 4000)
 
@@ -1081,6 +1122,7 @@ class MainWindow(QMainWindow):
         self.timeline_panel.set_model(timeline_model)
         self.timeline_audio.prune_removed_clips()
         self._project = project
+        self._reset_timeline_lipsync_cache()
         self.timeline_panel.set_beat_grid_config(project.settings.get("beat_grid"))
         self._project_dirty = recovered
         if rejected_autosave:
@@ -1091,6 +1133,7 @@ class MainWindow(QMainWindow):
                     f"拒否した自動保存データを削除できませんでした: {exc}", 8000
                 )
         self._restore_generated_audio_assets()
+        self._queue_timeline_lipsync_analysis()
         if self._discard_pending:
             # Keep a recovered autosave when reopening that exact project; it is
             # the only copy of changes the user explicitly chose to recover.
@@ -1320,6 +1363,130 @@ class MainWindow(QMainWindow):
             raise ProjectError(f"音声クリップ「{clip.name}」の素材参照がありません")
         return self._project.resolve_asset(asset)
 
+    def _reset_timeline_lipsync_cache(self) -> None:
+        self._timeline_lipsync_generation += 1
+        self._timeline_lipsync_cache.clear()
+        self._timeline_lipsync_state = None
+        self._timeline_lipsync_retry = False
+        self.preview_panel.set_timeline_lipsync_state(None)
+        if _VRM_VIEWER_AVAILABLE and self.preview_3d_dock is not None:
+            self.preview_3d_widget.set_timeline_lipsync(None)
+
+    def _queue_timeline_lipsync_analysis(self) -> None:
+        """Queue changed voice assets; never run LPC analysis on the GUI thread."""
+        if self._timeline_lipsync_task is not None:
+            self._timeline_lipsync_retry = True
+            return
+
+        model = self.timeline_panel.model
+        frame_rate = float(model.frame_rate)
+        requests = []
+        valid_ids = set()
+        path_errors = []
+        for clip in model.clips:
+            if clip.kind != "voice" or not clip.enabled or clip.asset_id is None:
+                continue
+            track = model.get_track(clip.track_id)
+            if track is None or track.kind != "audio":
+                continue
+            valid_ids.add(clip.id)
+            try:
+                path = self._resolve_timeline_audio_asset(clip).expanduser().resolve()
+                stat = path.stat()
+                if not path.is_file():
+                    raise FileNotFoundError(path)
+            except (OSError, ProjectError, ValueError) as exc:
+                self._timeline_lipsync_cache.pop(clip.id, None)
+                path_errors.append(f"{clip.name}: {exc}")
+                continue
+
+            signature = (str(path), stat.st_mtime_ns, stat.st_size, frame_rate)
+            cached = self._timeline_lipsync_cache.get(clip.id)
+            if cached is not None and cached[0] == signature:
+                continue
+            self._timeline_lipsync_cache.pop(clip.id, None)
+            requests.append((clip.id, str(path), signature))
+
+        for clip_id in tuple(self._timeline_lipsync_cache):
+            if clip_id not in valid_ids:
+                self._timeline_lipsync_cache.pop(clip_id, None)
+        if path_errors:
+            self.statusBar().showMessage(
+                "一部の音声で自動リップシンクを準備できません: " + path_errors[0],
+                7000,
+            )
+        if not requests:
+            self._update_timeline_lipsync(self.timeline_panel.playhead_seconds)
+            return
+
+        task = _TimelineLipSyncAnalysisTask(
+            requests, self._timeline_lipsync_generation, frame_rate
+        )
+        task.signals.finished.connect(self._on_timeline_lipsync_analysis_finished)
+        task.signals.failed.connect(self._on_timeline_lipsync_analysis_failed)
+        self._timeline_lipsync_task = task
+        self.statusBar().showMessage(
+            f"自動リップシンク用の音声を解析しています ({len(requests)} 件)...", 0
+        )
+        self._lipsync_analysis_pool.start(task)
+
+    def _on_timeline_lipsync_analysis_finished(self, payload: dict) -> None:
+        self._timeline_lipsync_task = None
+        stale = payload.get("generation") != self._timeline_lipsync_generation
+        retry = self._timeline_lipsync_retry or stale
+        self._timeline_lipsync_retry = False
+        if retry:
+            self._queue_timeline_lipsync_analysis()
+            return
+        for clip_id, (signature, frames) in payload.get("results", {}).items():
+            self._timeline_lipsync_cache[clip_id] = (signature, frames)
+        errors = payload.get("errors") or []
+        if errors:
+            self.statusBar().showMessage(
+                "自動リップシンクを一部の音声に適用できません: " + str(errors[0]),
+                7000,
+            )
+        else:
+            self.statusBar().showMessage("自動リップシンクの音声解析が完了しました", 4000)
+        current_position = self.timeline_panel.playhead_seconds
+        self._update_timeline_lipsync(current_position)
+        # A paused playhead also needs the newly analyzed mouth pose immediately;
+        # normal playback will continue to refresh both previews on each tick.
+        self._update_vrm_timeline_pose(current_position)
+
+    def _on_timeline_lipsync_analysis_failed(self, message: str) -> None:
+        self._timeline_lipsync_task = None
+        self.statusBar().showMessage(f"自動リップシンク解析に失敗しました: {message}", 8000)
+        if self._timeline_lipsync_retry:
+            self._timeline_lipsync_retry = False
+            self._queue_timeline_lipsync_analysis()
+
+    def _update_timeline_lipsync(self, timeline_seconds: float) -> None:
+        frames = {
+            clip_id: entry[1]
+            for clip_id, entry in self._timeline_lipsync_cache.items()
+        }
+        model = self.timeline_panel.model
+        state = timeline_lipsync_state(model, timeline_seconds, frames)
+        self._timeline_lipsync_state = state
+        # Built-in 2D artwork is composited in the central preview; VRM clips
+        # receive the same state through the separate 3D expression channel.
+        builtin_2d_active = any(
+            clip.kind == "character"
+            and clip.enabled
+            and clip.asset_id is None
+            and clip.script_line_id == BUILTIN_2D_CHARACTER_ID
+            and clip.start <= timeline_seconds < clip.end
+            and (track := model.get_track(clip.track_id)) is not None
+            and track.kind in {"overlay", "other"}
+            and track.visible
+            and not track.muted
+            for clip in model.clips
+        )
+        self.preview_panel.set_timeline_lipsync_state(
+            state if builtin_2d_active else None
+        )
+
     def toggle_timeline_playback(self) -> None:
         """Start/pause the whole timeline, including projects with audio only."""
         if self._timeline_playback_requested:
@@ -1336,6 +1503,8 @@ class MainWindow(QMainWindow):
         self._timeline_playback_generation += 1
         generation = self._timeline_playback_generation
         self._pending_timeline_clip_id = None
+        self._queue_timeline_lipsync_analysis()
+        self._update_timeline_lipsync(start_seconds)
         self.timeline_panel.set_playback_state(True)
         self.timeline_audio.start(start_seconds)
 
@@ -1355,6 +1524,7 @@ class MainWindow(QMainWindow):
         self.timeline_audio.pause()
         self.timeline_panel.set_playback_state(False)
         self.timeline_panel.set_playhead(0.0)
+        self._update_timeline_lipsync(0.0)
         self._update_vrm_timeline_pose(0.0)
         if self.preview_panel.decoder is not None:
             clip = self._video_clip_at(0.0)
@@ -1371,6 +1541,7 @@ class MainWindow(QMainWindow):
         if not self._timeline_playback_requested or self.preview_panel.is_playing:
             return
         self.timeline_panel.set_playhead(seconds)
+        self._update_timeline_lipsync(seconds)
         self._update_vrm_timeline_pose(seconds)
 
         if self._pending_timeline_clip_id is None:
@@ -1397,6 +1568,7 @@ class MainWindow(QMainWindow):
         if clip is not None and clip.kind == "video":
             timeline_seconds = clip.timeline_time_at(source_seconds)
             self.timeline_panel.set_playhead(timeline_seconds)
+            self._update_timeline_lipsync(timeline_seconds)
             self._update_vrm_timeline_pose(timeline_seconds)
             if self._timeline_playback_requested and self.preview_panel.is_playing:
                 if self.timeline_audio.is_playing:
@@ -1411,6 +1583,7 @@ class MainWindow(QMainWindow):
                 self._advance_timeline_video_clip(clip)
         else:
             self.timeline_panel.set_playhead(source_seconds)
+            self._update_timeline_lipsync(source_seconds)
             self._update_vrm_timeline_pose(source_seconds)
 
     def _on_preview_playback_state_changed(self, playing: bool) -> None:
@@ -1424,6 +1597,8 @@ class MainWindow(QMainWindow):
             self._pending_timeline_clip_id = None
             self.timeline_audio.pause()
             return
+        self._queue_timeline_lipsync_analysis()
+        self._update_timeline_lipsync(self.timeline_panel.playhead_seconds)
         if self.timeline_audio.is_playing:
             self.timeline_audio.sync_to_timeline(self.timeline_panel.playhead_seconds)
         else:
@@ -1565,6 +1740,7 @@ class MainWindow(QMainWindow):
         if not self._timeline_playback_transition:
             self._timeline_playback_generation += 1
             self._pending_timeline_clip_id = None
+        self._update_timeline_lipsync(seconds)
         self._update_vrm_timeline_pose(seconds)
         if self.timeline_audio.is_playing:
             self.timeline_audio.sync_to_timeline(seconds)
@@ -1667,6 +1843,7 @@ class MainWindow(QMainWindow):
     def _on_timeline_edited(self) -> None:
         self._mark_project_dirty()
         self.timeline_audio.prune_removed_clips()
+        self._queue_timeline_lipsync_analysis()
         clip = self.timeline_panel.model.get_clip(self._active_timeline_video_clip_id or "")
         if clip is None:
             self._active_timeline_video_clip_id = None
@@ -2193,6 +2370,10 @@ class MainWindow(QMainWindow):
             else:
                 character_clip = None
 
+            self.preview_3d_widget.set_timeline_lipsync(
+                self._timeline_lipsync_state if character_clip is not None else None
+            )
+
             active_motion = []
             for clip in model.clips:
                 if clip.kind != "motion" or not clip.enabled or clip.asset_id is None:
@@ -2244,6 +2425,7 @@ class MainWindow(QMainWindow):
             )
         except (OSError, ProjectError, CharacterMotionError, TypeError, ValueError) as exc:
             self.preview_3d_widget.set_timeline_state(None)
+            self.preview_3d_widget.set_timeline_lipsync(None)
             self.statusBar().showMessage(f"VRMモーションを再生できません: {exc}", 6000)
 
     def start_motion_capture_recording(self) -> None:

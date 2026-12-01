@@ -10,7 +10,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from timeline_editor import TimelineCanvas, TimelineEditorWidget
-from timeline_model import TimelineModel
+from timeline_model import TimelineError, TimelineModel
 
 
 @pytest.fixture(scope="module")
@@ -202,7 +202,7 @@ def test_beat_grid_config_draws_grid_and_snaps_clips_to_beats(qapp):
 
     editor.beat_snap_checkbox.setChecked(False)
     assert not editor.canvas.snap_to_beats
-    assert editor.canvas._snap_time(1.23) == pytest.approx(1.2)
+    assert editor.canvas._snap_time(1.23) == pytest.approx(37.0 / 30.0)
     assert editor.beat_grid_config["snap_to_beats"] is False
 
     editor.set_beat_grid_config(None)
@@ -252,6 +252,207 @@ def test_keyboard_clip_nudge_uses_beat_grid_only_when_enabled(qapp):
     })
     editor.canvas.keyPressEvent(event)
     assert clip.start == pytest.approx(0.5)
+
+    editor.close()
+    editor.deleteLater()
+
+
+
+def test_frame_snap_can_be_disabled_and_clip_edges_magnetically_snap(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    model.add_clip(track.id, "video", "first", 1.0, start=1.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=3.0, asset_id="second")
+    editor = TimelineEditorWidget(model)
+
+    assert editor.canvas._snap_time(1.94, exclude_clip_id=second.id) == pytest.approx(2.0)
+    editor.frame_snap_checkbox.setChecked(False)
+    assert editor.canvas._snap_time(1.234, exclude_clip_id=second.id) == pytest.approx(1.234)
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_timeline_undo_redo_restores_edits_without_replacing_model_object(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    editor = TimelineEditorWidget(model)
+    original_model = editor.model
+
+    clip = editor.add_clip(track.id, "video", "scene", 2.0, start=1.0, asset_id="scene")
+    editor.model.move_clip(clip.id, 2.0, snap_seconds=0.0)
+    editor.changed.emit()
+    assert editor.model.get_clip(clip.id).start == pytest.approx(2.0)
+
+    editor.undo()
+    assert editor.model is original_model
+    assert editor.model.get_clip(clip.id).start == pytest.approx(1.0)
+    editor.redo()
+    assert editor.model.get_clip(clip.id).start == pytest.approx(2.0)
+    editor.undo()
+    editor.undo()
+    assert editor.model.get_clip(clip.id) is None
+
+    editor.close()
+    editor.deleteLater()
+
+
+
+def test_multi_selection_keyboard_nudge_moves_all_selected_clips(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 1.0, start=1.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=3.0, asset_id="second")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selection({first.id, second.id}, first.id)
+
+    event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+    editor.canvas.keyPressEvent(event)
+
+    assert first.start == pytest.approx(1.0 + 1.0 / 30.0)
+    assert second.start == pytest.approx(3.0 + 1.0 / 30.0)
+    assert len(editor.canvas.selected_clip_ids) == 2
+    assert not editor.split_button.isEnabled()
+    assert editor.delete_button.isEnabled()
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_multi_delete_skips_locked_tracks_and_undo_restores_removable_clips(qapp):
+    model = TimelineModel.create_default()
+    video = next(item for item in model.tracks if item.kind == "video")
+    audio = next(item for item in model.tracks if item.kind == "audio")
+    locked = model.add_clip(video.id, "video", "locked", 1.0, asset_id="locked")
+    unlocked = model.add_clip(audio.id, "audio", "unlocked", 1.0, asset_id="unlocked")
+    video.locked = True
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selection({locked.id, unlocked.id}, unlocked.id)
+
+    editor.delete_selected()
+
+    assert model.get_clip(locked.id) is not None
+    assert model.get_clip(unlocked.id) is None
+    editor.undo()
+    assert model.get_clip(unlocked.id) is not None
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_ripple_delete_button_shifts_following_clip_and_undo_restores_it(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    removed = model.add_clip(track.id, "video", "removed", 2.0, start=1.0, asset_id="removed")
+    following = model.add_clip(track.id, "video", "following", 1.0, start=5.0, asset_id="following")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selected_clip(removed.id)
+
+    editor.ripple_delete_selected()
+
+    assert model.get_clip(removed.id) is None
+    assert model.get_clip(following.id).start == pytest.approx(3.0)
+    editor.undo()
+    assert model.get_clip(removed.id) is not None
+    assert model.get_clip(following.id).start == pytest.approx(5.0)
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_track_lock_toggles_from_selected_track_and_is_undoable(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    editor = TimelineEditorWidget(model)
+    editor.canvas.selected_track_id = track.id
+    editor._on_track_selection_changed(track.id)
+
+    editor.toggle_selected_track_lock()
+    assert track.locked
+    assert editor.track_lock_button.text() == "トラックをロック解除"
+
+    editor.undo()
+    assert not model.get_track(track.id).locked
+    editor.redo()
+    assert model.get_track(track.id).locked
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_ripple_trim_shifts_following_clips_and_is_undoable(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    current = model.add_clip(track.id, "video", "current", 2.0, start=1.0, asset_id="current")
+    following = model.add_clip(track.id, "video", "following", 1.0, start=3.0, asset_id="following")
+    editor = TimelineEditorWidget(model)
+    editor.ripple_edit_checkbox.setChecked(True)
+    editor.canvas._drag_clip_id = current.id
+    editor.canvas._original_duration = current.duration
+    editor.canvas._ripple_originals = {following.id: following.start}
+
+    editor.canvas._apply_ripple_trim(current.id, 1.5)
+    editor.changed.emit()
+
+    assert current.duration == pytest.approx(1.5)
+    assert following.start == pytest.approx(2.5)
+    editor.undo()
+    assert model.get_clip(current.id).duration == pytest.approx(2.0)
+    assert model.get_clip(following.id).start == pytest.approx(3.0)
+
+    editor.close()
+    editor.deleteLater()
+
+
+
+def test_ctrl_and_shift_select_clips_on_same_track(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 1.0, start=0.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=2.0, asset_id="second")
+    third = model.add_clip(track.id, "video", "third", 1.0, start=4.0, asset_id="third")
+    editor = TimelineEditorWidget(model)
+
+    editor.canvas._select_clip_with_modifiers(first, Qt.KeyboardModifier.NoModifier)
+    editor.canvas._select_clip_with_modifiers(third, Qt.KeyboardModifier.ControlModifier)
+    assert editor.canvas.selected_clip_ids == {first.id, third.id}
+
+    editor.canvas._select_clip_with_modifiers(third, Qt.KeyboardModifier.ShiftModifier)
+    assert editor.canvas.selected_clip_ids == {first.id, second.id, third.id}
+    assert editor.selected_clip_id == third.id
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_locked_track_cannot_be_group_moved():
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 1.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=2.0, asset_id="second")
+    track.locked = True
+
+    with pytest.raises(TimelineError, match="Locked tracks"):
+        model.move_clips({
+            first.id: (1.0, track.id),
+            second.id: (3.0, track.id),
+        })
+
+
+
+def test_beat_grid_snap_takes_priority_over_magnetic_clip_edges(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    model.add_clip(track.id, "video", "magnet", 0.5, start=1.26, asset_id="magnet")
+    editor = TimelineEditorWidget(model)
+    editor.set_beat_grid_config({
+        "bpm": 120.0,
+        "offset_seconds": 0.0,
+        "beats_per_bar": 4,
+        "snap_to_beats": True,
+    })
+
+    assert editor.canvas._snap_time(1.22) == pytest.approx(1.0)
 
     editor.close()
     editor.deleteLater()

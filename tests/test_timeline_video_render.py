@@ -17,6 +17,7 @@ from timeline_video_render import (
     _render_vrm_sequence,
     _character_lane_assignments,
     _motion_entries_for_character,
+    _voice_entries_for_character,
 )
 
 
@@ -799,3 +800,53 @@ def test_render_timeline_video_applies_audio_reactive_filters_from_cached_analys
     assert "cos(2*PI*(t-0.250000)*120.000000/60)" in captured["graph"]
     assert result.output_path == output.resolve()
     assert output.read_bytes() == b"reactive mp4"
+
+
+def test_voice_entries_are_paired_to_character_tracks_without_cross_talk():
+    model = TimelineModel.create_default()
+    character_one = next(track for track in model.tracks if track.kind == "overlay")
+    voice_one = next(track for track in model.tracks if track.kind == "audio")
+    character_two = model.add_track("Overlay 2", "overlay")
+    voice_two = model.add_track("Voice 2", "audio")
+    actor_a = model.add_clip(
+        character_one.id, "character", "actor A", 2.0, asset_id="actor-a.vrm"
+    )
+    actor_b = model.add_clip(
+        character_two.id, "character", "actor B", 2.0, asset_id="actor-b.vrm"
+    )
+    voice_a = model.add_clip(
+        voice_one.id, "voice", "voice A", 2.0, asset_id="voice-a"
+    )
+    voice_b = model.add_clip(
+        voice_two.id, "voice", "voice B", 2.0, asset_id="voice-b"
+    )
+    frames_a = [{"time": 0.0, "mouth_openness": 0.2}]
+    frames_b = [{"time": 0.0, "mouth_openness": 0.9}]
+    voice_entries = [(voice_a, frames_a), (voice_b, frames_b)]
+
+    assigned_a = _voice_entries_for_character(model, actor_a, voice_entries)
+    assigned_b = _voice_entries_for_character(model, actor_b, voice_entries)
+
+    assert assigned_a == [(voice_a, frames_a)]
+    assert assigned_b == [(voice_b, frames_b)]
+
+
+def test_single_voice_track_remains_shared_for_multiple_character_tracks():
+    model = TimelineModel.create_default()
+    character_one = next(track for track in model.tracks if track.kind == "overlay")
+    character_two = model.add_track("Overlay 2", "overlay")
+    voice_track = next(track for track in model.tracks if track.kind == "audio")
+    actor_a = model.add_clip(
+        character_one.id, "character", "actor A", 2.0, asset_id="actor-a.vrm"
+    )
+    actor_b = model.add_clip(
+        character_two.id, "character", "actor B", 2.0, asset_id="actor-b.vrm"
+    )
+    voice = model.add_clip(
+        voice_track.id, "voice", "shared voice", 2.0, asset_id="voice"
+    )
+    frames = [{"time": 0.0, "mouth_openness": 0.7}]
+    entries = [(voice, frames)]
+
+    assert _voice_entries_for_character(model, actor_a, entries) == entries
+    assert _voice_entries_for_character(model, actor_b, entries) == entries

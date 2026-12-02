@@ -58,3 +58,101 @@ def test_timeline_lipsync_closes_when_voice_is_inactive_and_clears_outside_chara
     assert timeline_lipsync_state(model, 1.5, {voice.id: frames}) == {
         "mouth_openness": 0.0, "vowels": {}
     }
+
+
+def test_multiple_character_tracks_receive_voice_from_the_matching_audio_track():
+    model, first_voice, frames = _model_with_character_and_voice()
+    first_character_track = model.get_track(
+        next(clip.track_id for clip in model.clips if clip.kind == "character")
+    )
+    second_character_track = model.add_track("Overlay 2", "overlay")
+    second_audio_track = model.add_track("Voice 2", "audio")
+    model.add_clip(
+        second_character_track.id,
+        "character",
+        "actor two",
+        3.0,
+        start=1.0,
+        asset_id="actor-two.vrm",
+    )
+    second_voice = model.add_clip(
+        second_audio_track.id,
+        "voice",
+        "voice two.wav",
+        2.0,
+        start=1.0,
+        asset_id="voice-two",
+    )
+    second_frames = [
+        LipSyncFrame(0.0, 0.0),
+        LipSyncFrame(0.5, 0.9, {"O": 0.9}),
+    ]
+
+    first = timeline_lipsync_state(
+        model,
+        1.5,
+        {first_voice.id: frames, second_voice.id: second_frames},
+        character_track_id=first_character_track.id,
+    )
+    second = timeline_lipsync_state(
+        model,
+        1.5,
+        {first_voice.id: frames, second_voice.id: second_frames},
+        character_track_id=second_character_track.id,
+    )
+
+    assert first == {"mouth_openness": 0.8, "vowels": {"A": 0.6, "I": 0.2}}
+    assert second == {"mouth_openness": 0.9, "vowels": {"O": 0.9}}
+
+
+def test_one_voice_track_remains_shared_by_multiple_character_tracks():
+    model, voice, frames = _model_with_character_and_voice()
+    second_character_track = model.add_track("Overlay 2", "overlay")
+    model.add_clip(
+        second_character_track.id,
+        "character",
+        "actor two",
+        3.0,
+        start=1.0,
+        asset_id="actor-two.vrm",
+    )
+
+    second = timeline_lipsync_state(
+        model,
+        1.5,
+        {voice.id: frames},
+        character_track_id=second_character_track.id,
+    )
+
+    assert second == {"mouth_openness": 0.8, "vowels": {"A": 0.6, "I": 0.2}}
+
+
+def test_character_without_a_paired_voice_track_stays_silent():
+    model, first_voice, frames = _model_with_character_and_voice()
+    second_character_track = model.add_track("Overlay 2", "overlay")
+    third_character_track = model.add_track("Overlay 3", "overlay")
+    second_audio_track = model.add_track("Voice 2", "audio")
+    model.add_clip(
+        second_character_track.id, "character", "actor two", 3.0,
+        start=1.0, asset_id="actor-two.vrm",
+    )
+    model.add_clip(
+        third_character_track.id, "character", "actor three", 3.0,
+        start=1.0, asset_id="actor-three.vrm",
+    )
+    second_voice = model.add_clip(
+        second_audio_track.id, "voice", "voice two.wav", 2.0,
+        start=1.0, asset_id="voice-two",
+    )
+
+    third = timeline_lipsync_state(
+        model,
+        1.5,
+        {
+            first_voice.id: frames,
+            second_voice.id: [LipSyncFrame(0.0, 0.0), LipSyncFrame(0.5, 1.0, {"A": 1.0})],
+        },
+        character_track_id=third_character_track.id,
+    )
+
+    assert third == {"mouth_openness": 0.0, "vowels": {}}

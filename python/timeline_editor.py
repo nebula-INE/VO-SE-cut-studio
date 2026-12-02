@@ -814,7 +814,7 @@ class TimelineEditorWidget(QWidget):
         try:
             # Default JSON escaping produces ASCII text, so character count
             # is also an exact encoded-byte count without a second large buffer.
-            return len(
+            return 4 * len(
                 json.dumps(snapshot, separators=(",", ":"), allow_nan=False)
             )
         except (TypeError, ValueError):

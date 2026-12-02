@@ -18,17 +18,18 @@ def voice_clips_for_character(
     """Assign voice clips to a character track without mixing different actors.
 
     A single voice track remains shared for backward compatibility. When a
-    project has multiple active character tracks and multiple unmuted voice
-    tracks, track order pairs character 1 with voice track 1, and so on.
+    project has multiple character tracks and multiple Voice-bearing Audio
+    tracks, track order pairs character 1 with voice track 1, and so on. Hidden,
+    muted, and disabled tracks retain their slot so other actors never shift.
     """
+    # Track positions are stable slots: hidden, muted, or currently disabled
+    # tracks must not shift another actor onto a different voice track.
     character_tracks = [
         track
         for track in model.tracks
         if track.kind in {"overlay", "other"}
-        and not track.muted
-        and track.visible
         and any(
-            clip.kind == "character" and clip.enabled and clip.track_id == track.id
+            clip.kind == "character" and clip.track_id == track.id
             for clip in model.clips
         )
     ]
@@ -36,9 +37,8 @@ def voice_clips_for_character(
         track
         for track in model.tracks
         if track.kind == "audio"
-        and not track.muted
         and any(
-            clip.kind == "voice" and clip.enabled and clip.track_id == track.id
+            clip.kind == "voice" and clip.track_id == track.id
             for clip in model.clips
         )
     ]

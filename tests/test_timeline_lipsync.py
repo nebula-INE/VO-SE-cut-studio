@@ -156,3 +156,32 @@ def test_character_without_a_paired_voice_track_stays_silent():
     )
 
     assert third == {"mouth_openness": 0.0, "vowels": {}}
+
+
+def test_muting_first_voice_track_does_not_shift_second_character_to_it():
+    model, first_voice, frames = _model_with_character_and_voice()
+    first_character_track = model.get_track(
+        next(clip.track_id for clip in model.clips if clip.kind == "character")
+    )
+    second_character_track = model.add_track("Overlay 2", "overlay")
+    second_audio_track = model.add_track("Voice 2", "audio")
+    first_character_track.visible = False
+    model.get_track(first_voice.track_id).muted = True
+    model.add_clip(
+        second_character_track.id, "character", "actor two", 3.0,
+        start=1.0, asset_id="actor-two.vrm",
+    )
+    second_voice = model.add_clip(
+        second_audio_track.id, "voice", "voice two.wav", 2.0,
+        start=1.0, asset_id="voice-two",
+    )
+    second_frames = [LipSyncFrame(0.0, 0.0), LipSyncFrame(0.5, 0.9, {"O": 0.9})]
+
+    second = timeline_lipsync_state(
+        model,
+        1.5,
+        {first_voice.id: frames, second_voice.id: second_frames},
+        character_track_id=second_character_track.id,
+    )
+
+    assert second == {"mouth_openness": 0.9, "vowels": {"O": 0.9}}

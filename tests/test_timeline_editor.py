@@ -475,10 +475,10 @@ def test_undo_redo_history_obeys_a_total_snapshot_memory_budget(qapp):
     assert len(editor._undo_history) == len(editor._undo_history_sizes)
 
     editor.undo()
-    assert not track.locked
+    assert model.get_track(track.id).locked is False
     assert editor._redo_history_bytes <= editor._history_byte_limit
     editor.redo()
-    assert track.locked
+    assert model.get_track(track.id).locked is True
 
     editor.close()
     editor.deleteLater()

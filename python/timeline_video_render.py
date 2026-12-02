@@ -177,7 +177,13 @@ def _motion_entries_for_character(
         )
     ]
     motion_tracks = [
-        track for track in model.tracks if track.kind == "motion"
+        track
+        for track in model.tracks
+        if track.kind == "motion"
+        and any(
+            clip.kind == "motion" and clip.track_id == track.id
+            for clip in model.clips
+        )
     ]
 
     # Preserve the original one-motion-track workflow: the same motion is

@@ -10,7 +10,6 @@ from timeline_audio import active_audio_clips, clip_volume_at
 from timeline_model import TimelineClip, TimelineModel
 
 
-
 def voice_clips_for_character(
     model: TimelineModel,
     character_clip: TimelineClip,
@@ -57,6 +56,7 @@ def voice_clips_for_character(
         return []
     voice_track_id = voice_tracks[character_index].id
     return [clip for clip in voice_clips if clip.track_id == voice_track_id]
+
 
 def timeline_lipsync_state(
     model: TimelineModel,

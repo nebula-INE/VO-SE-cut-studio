@@ -2239,7 +2239,7 @@ class MainWindow(QMainWindow):
             f"保存先: {result['output_path']}\\n"
             f"映像・静止画: {result['video_clip_count']} クリップ / "
             f"字幕: {result['subtitle_clip_count']} クリップ / "
-            f"2Dキャラクター: {result['character_clip_count']} クリップ / "
+            f"キャラクター: {result['character_clip_count']} クリップ / "
             f"モーション: {result['motion_clip_count']} クリップ / "
             f"音声: {result['audio_clip_count']} クリップ\\n"
             f"解像度: {result['width']}×{result['height']} / "
@@ -2370,9 +2370,20 @@ class MainWindow(QMainWindow):
             else:
                 character_clip = None
 
-            self.preview_3d_widget.set_timeline_lipsync(
-                self._timeline_lipsync_state if character_clip is not None else None
+            lipsync_frames = {
+                clip_id: entry[1]
+                for clip_id, entry in self._timeline_lipsync_cache.items()
+            }
+            character_lipsync = (
+                timeline_lipsync_state(
+                    model,
+                    timeline_seconds,
+                    lipsync_frames,
+                    character_track_id=character_clip.track_id,
+                )
+                if character_clip is not None else None
             )
+            self.preview_3d_widget.set_timeline_lipsync(character_lipsync)
 
             active_motion = []
             for clip in model.clips:

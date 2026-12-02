@@ -850,3 +850,46 @@ def test_single_voice_track_remains_shared_for_multiple_character_tracks():
 
     assert _voice_entries_for_character(model, actor_a, entries) == entries
     assert _voice_entries_for_character(model, actor_b, entries) == entries
+
+
+def test_hidden_first_tracks_do_not_shift_motion_or_voice_pairing():
+    model = TimelineModel.create_default()
+    character_one = next(track for track in model.tracks if track.kind == "overlay")
+    motion_one = next(track for track in model.tracks if track.kind == "motion")
+    voice_one = next(track for track in model.tracks if track.kind == "audio")
+    character_two = model.add_track("Overlay 2", "overlay")
+    motion_two = model.add_track("Motion 2", "motion")
+    voice_two = model.add_track("Voice 2", "audio")
+    character_a = model.add_clip(
+        character_one.id, "character", "actor A", 2.0, asset_id="actor-a.vrm"
+    )
+    character_b = model.add_clip(
+        character_two.id, "character", "actor B", 2.0, asset_id="actor-b.vrm"
+    )
+    motion_a = model.add_clip(
+        motion_one.id, "motion", "motion A", 2.0, asset_id="motion-a"
+    )
+    motion_b = model.add_clip(
+        motion_two.id, "motion", "motion B", 2.0, asset_id="motion-b"
+    )
+    voice_a = model.add_clip(
+        voice_one.id, "voice", "voice A", 2.0, asset_id="voice-a"
+    )
+    voice_b = model.add_clip(
+        voice_two.id, "voice", "voice B", 2.0, asset_id="voice-b"
+    )
+    character_one.visible = False
+    motion_one.muted = True
+    voice_one.muted = True
+
+    from timeline_video_render import _motion_entries_for_character
+
+    paired_motion = _motion_entries_for_character(
+        model, character_b, [(motion_b, [{"time": 0.0}])]
+    )
+    paired_voice = _voice_entries_for_character(
+        model, character_b, [(voice_b, [{"time": 0.0}])]
+    )
+
+    assert paired_motion == [(motion_b, [{"time": 0.0}])]
+    assert paired_voice == [(voice_b, [{"time": 0.0}])]

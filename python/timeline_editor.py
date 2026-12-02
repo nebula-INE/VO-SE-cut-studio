@@ -812,10 +812,10 @@ class TimelineEditorWidget(QWidget):
     def _history_snapshot_size(snapshot: dict) -> int:
         """Estimate the retained JSON snapshot size for bounded undo memory."""
         try:
+            # Default JSON escaping produces ASCII text, so character count
+            # is also an exact encoded-byte count without a second large buffer.
             return len(
-                json.dumps(
-                    snapshot, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-                ).encode("utf-8")
+                json.dumps(snapshot, separators=(",", ":"), allow_nan=False)
             )
         except (TypeError, ValueError):
             return len(repr(snapshot).encode("utf-8", errors="replace"))

@@ -164,21 +164,20 @@ def _motion_entries_for_character(
     if not overlapping:
         return []
 
+    # Preserve track indices even when a character or Motion track is
+    # hidden, muted, or temporarily disabled. Otherwise actor 2 can inherit
+    # actor 1's motion when the first track is toggled off.
     character_tracks = [
         track
         for track in model.tracks
         if track.kind in {"overlay", "other"}
-        and not track.muted
-        and track.visible
         and any(
-            clip.kind == "character" and clip.enabled and clip.track_id == track.id
+            clip.kind == "character" and clip.track_id == track.id
             for clip in model.clips
         )
     ]
     motion_tracks = [
-        track
-        for track in model.tracks
-        if track.kind == "motion" and not track.muted and track.visible
+        track for track in model.tracks if track.kind == "motion"
     ]
 
     # Preserve the original one-motion-track workflow: the same motion is

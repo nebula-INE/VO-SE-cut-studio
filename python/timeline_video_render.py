@@ -22,6 +22,7 @@ from media_ffmpeg import (
     probe_video_dimensions,
 )
 from timeline_model import TimelineClip, TimelineModel
+from timeline_lipsync import voice_clips_for_character
 from subtitle_overlay import render_subtitle_png
 from character_motion import CharacterMotionError, load_motion_file, sample_motion
 from character_renderer import render_character_frame
@@ -221,6 +222,22 @@ def motion_clips_for_character(
         for motion_clip, _frames in _motion_entries_for_character(
             model, character_clip, entries
         )
+    ]
+
+
+def _voice_entries_for_character(
+    model: TimelineModel,
+    character_clip: TimelineClip,
+    voice_entries: list[tuple[TimelineClip, list]],
+) -> list[tuple[TimelineClip, list]]:
+    """Return the voice analysis entries assigned to one character track."""
+    selected_clips = voice_clips_for_character(
+        model, character_clip, [clip for clip, _frames in voice_entries]
+    )
+    selected_ids = {clip.id for clip in selected_clips}
+    return [
+        (clip, frames) for clip, frames in voice_entries
+        if clip.id in selected_ids
     ]
 
 
@@ -583,6 +600,9 @@ def render_timeline_video(
                 overlapping_motion = _motion_entries_for_character(
                     model, clip, motion_entries
                 )
+                overlapping_voice = _voice_entries_for_character(
+                    model, clip, voice_entries
+                )
                 if source is not None:
                     if vrm_frame_renderer is None:
                         raise VideoRenderError(
@@ -594,7 +614,7 @@ def render_timeline_video(
                         character_dir / f"character_{index}",
                         frame_rate,
                         overlapping_motion,
-                        voice_entries,
+                        overlapping_voice,
                         vrm_frame_renderer,
                     )
                 else:
@@ -603,7 +623,7 @@ def render_timeline_video(
                         character_dir / f"character_{index}",
                         frame_rate,
                         overlapping_motion,
-                        voice_entries,
+                        overlapping_voice,
                     )
                 command.extend([
                     "-framerate", _filter_number(frame_rate),

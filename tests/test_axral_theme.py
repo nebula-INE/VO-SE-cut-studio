@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QStyleFactory
 
 from axral_theme import AXRAL_STYLESHEET, THEME_COLORS, apply_axral_theme
 
@@ -20,7 +20,11 @@ def qapp():
 def test_axral_theme_applies_consistent_fusion_palette(qapp):
     apply_axral_theme(qapp)
 
-    assert qapp.style().objectName().lower() == "fusion"
+    # QObject.objectName() is not populated by QStyleFactory on all platforms.
+    # Compare the concrete Qt style class instead of relying on that optional name.
+    fusion_style = QStyleFactory.create("Fusion")
+    assert fusion_style is not None
+    assert qapp.style().metaObject().className() == fusion_style.metaObject().className()
     assert qapp.property("axralTheme") == "dark"
     assert qapp.styleSheet() == AXRAL_STYLESHEET
     assert qapp.palette().color(QPalette.ColorRole.Window).name() == THEME_COLORS["window"]

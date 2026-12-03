@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -205,6 +206,7 @@ class ChatInputWidget(QWidget):
         layout.addWidget(self.speaker_combo)
         layout.addWidget(self.text_input, stretch=1)
         layout.addWidget(self.send_button)
+
     def _refresh_speakers(self) -> None:
         self.speaker_combo.clear()
         for speaker in self.model.speakers:
@@ -276,6 +278,7 @@ class TimelineWidget(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 (Qtの命名規則に合わせる)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#0d1726"))
 
         x = 10
         y = 10
@@ -380,7 +383,7 @@ class ScriptEditorPanel(QWidget):
         self.timeline_scroll.setWidget(self.timeline)
         self.timeline_scroll.setWidgetResizable(False)
         self.timeline_scroll.setFixedHeight(self.timeline.BLOCK_HEIGHT + 40)
-        self.timeline_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.timeline_scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         chat_panel = QWidget()
         chat_panel.setObjectName("scriptChatPanel")

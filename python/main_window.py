@@ -1,4 +1,4 @@
-"""aural Studio - メインウィンドウ
+"""Axral Cut Studio - メインウィンドウ
 
 映像プレビュー(PreviewPanel)を中央に、台本エディタ(ScriptEditorPanel)を
 右側のドッキングパネルとして配置した統合ウィンドウ。

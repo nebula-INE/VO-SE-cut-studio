@@ -300,6 +300,41 @@ QToolBar::separator {
     width: 1px;
     margin: 4px 7px;
 }
+QToolBar QToolButton {
+    background: #1b2a3d;
+    color: #e7f0fa;
+    border: 1px solid #344b66;
+    border-radius: 7px;
+    padding: 6px 11px;
+    margin: 1px;
+}
+QToolBar QToolButton:hover {
+    background: #263c55;
+    border-color: #52799e;
+}
+QToolBar QToolButton:pressed {
+    background: #142235;
+    border-color: #75c7ff;
+}
+QToolBar QToolButton[primary="true"] {
+    background: #25618a;
+    color: #f6fbff;
+    border-color: #3b8dbd;
+    font-weight: 600;
+}
+QToolBar QToolButton[primary="true"]:hover {
+    background: #2d79a9;
+    border-color: #75c7ff;
+}
+QWidget#scriptChatPanel {
+    background: #111b2b;
+    border: 1px solid #293b52;
+    border-radius: 9px;
+}
+QWidget#scriptTimelineCanvas {
+    background: #0d1726;
+}
+
 QToolTip {
     background: #1b2a3d;
     color: #f1f7fd;

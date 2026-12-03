@@ -1,4 +1,4 @@
-"""aural Studio - チャット型台本エディタ(骨組み)
+"""Axral Cut Studio - チャット型台本エディタ
 
 話者を選んでセリフを入力すると、チャット風のトランスクリプト表示と、
 下部のタイムライン(尺の目安つき)に自動で反映される。
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -47,6 +48,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from axral_theme import apply_axral_theme
 
 try:
     from vose_worker import SynthesisLine, start_synthesis, DEFAULT_VOICEBANK_ROOT
@@ -196,13 +199,15 @@ class ChatInputWidget(QWidget):
         self.text_input.returnPressed.connect(self._submit)
 
         self.send_button = QPushButton("追加")
+        self.send_button.setProperty("primary", True)
         self.send_button.clicked.connect(self._submit)
 
-        layout = QHBoxLayout()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(8)
         layout.addWidget(self.speaker_combo)
         layout.addWidget(self.text_input, stretch=1)
         layout.addWidget(self.send_button)
-        self.setLayout(layout)
 
     def _refresh_speakers(self) -> None:
         self.speaker_combo.clear()
@@ -226,8 +231,8 @@ class TranscriptWidget(QListWidget):
     def __init__(self, model: ScriptModel) -> None:
         super().__init__()
         self.model = model
-        self.setStyleSheet("QListWidget { background-color: #2b2b2b; border: none; }")
-        self.setSpacing(4)
+        self.setObjectName("transcriptList")
+        self.setSpacing(8)
 
     def add_line_item(self, line: ScriptLine) -> None:
         speaker = self.model.speaker_by_name(line.speaker_name)
@@ -235,10 +240,9 @@ class TranscriptWidget(QListWidget):
 
         item = QListWidgetItem()
         label = QLabel(f"<b style='color:{color}'>{line.speaker_name}</b><br>{line.text}")
+        label.setObjectName("transcriptBubble")
         label.setWordWrap(True)
-        label.setStyleSheet(
-            "background-color: #3c3c3c; border-radius: 8px; padding: 8px; color: #eeeeee;"
-        )
+        label.setMargin(2)
         item.setSizeHint(label.sizeHint())
         self.addItem(item)
         self.setItemWidget(item, label)
@@ -262,8 +266,8 @@ class TimelineWidget(QWidget):
         super().__init__()
         self.model = model
         self.playhead_sec: float | None = None  # Noneなら再生カーソルを描画しない
+        self.setObjectName("scriptTimelineCanvas")
         self.setMinimumHeight(self.BLOCK_HEIGHT + 20)
-        self.setStyleSheet("background-color: #1e1e1e;")
 
     def set_playhead(self, t: float | None) -> None:
         self.playhead_sec = t
@@ -276,6 +280,7 @@ class TimelineWidget(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 (Qtの命名規則に合わせる)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#0d1726"))
 
         x = 10
         y = 10
@@ -288,11 +293,11 @@ class TimelineWidget(QWidget):
             color = QColor(speaker.color if speaker else "#888888")
             width = max(20, int(line.duration_sec * self.PIXELS_PER_SECOND))
 
-            painter.setBrush(QBrush(color))
-            painter.setPen(QPen(color.darker(150), 1))
+            painter.setBrush(QBrush(color.darker(145)))
+            painter.setPen(QPen(color.lighter(125), 1))
             painter.drawRoundedRect(x, y, width, self.BLOCK_HEIGHT, 6, 6)
 
-            painter.setPen(QPen(QColor("#ffffff")))
+            painter.setPen(QPen(QColor("#f4f8fd")))
             text_rect_width = width - 8
             elided = painter.fontMetrics().elidedText(
                 line.text, Qt.TextElideMode.ElideRight, max(text_rect_width, 0)
@@ -303,7 +308,7 @@ class TimelineWidget(QWidget):
 
         if self.playhead_sec is not None:
             playhead_x = 10 + int(self.playhead_sec * self.PIXELS_PER_SECOND)
-            painter.setPen(QPen(QColor("#ffee00"), 2))
+            painter.setPen(QPen(QColor("#ff997f"), 2))
             painter.drawLine(playhead_x, 0, playhead_x, self.BLOCK_HEIGHT + 20)
 
         painter.end()
@@ -371,21 +376,24 @@ class ScriptEditorPanel(QWidget):
 
         self.transcript = TranscriptWidget(self.model)
         self.chat_input = ChatInputWidget(self.model)
+        self.setObjectName("scriptEditorPanel")
         self.chat_input.line_submitted.connect(self.on_line_submitted)
 
         self.timeline_scroll = QScrollArea()
+        self.timeline_scroll.setObjectName("timelineScrollArea")
         self.timeline = TimelineWidget(self.model)
         self.timeline_scroll.setWidget(self.timeline)
         self.timeline_scroll.setWidgetResizable(False)
         self.timeline_scroll.setFixedHeight(self.timeline.BLOCK_HEIGHT + 40)
-        self.timeline_scroll.setStyleSheet("background-color: #1e1e1e; border: none;")
+        self.timeline_scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         chat_panel = QWidget()
-        chat_layout = QVBoxLayout()
+        chat_panel.setObjectName("scriptChatPanel")
+        chat_layout = QVBoxLayout(chat_panel)
+        chat_layout.setContentsMargins(10, 10, 10, 10)
+        chat_layout.setSpacing(10)
         chat_layout.addWidget(self.transcript, stretch=1)
         chat_layout.addWidget(self.chat_input)
-        chat_panel.setLayout(chat_layout)
-
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(chat_panel)
         splitter.addWidget(self.timeline_scroll)
@@ -399,6 +407,7 @@ class ScriptEditorPanel(QWidget):
         self.preview_button.clicked.connect(self.toggle_preview_playback)
 
         self.synth_button = QPushButton("🔊 音声合成して再生")
+        self.synth_button.setProperty("primary", True)
         self.synth_button.clicked.connect(self.start_voice_synthesis)
         self.synth_button.setEnabled(_VOSE_AVAILABLE)
         if not _VOSE_AVAILABLE:
@@ -430,10 +439,13 @@ class ScriptEditorPanel(QWidget):
         toolbar.addStretch(1)
         toolbar.addWidget(self.duration_label)
 
-        layout = QVBoxLayout()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(10)
+        toolbar.setContentsMargins(0, 0, 0, 2)
+        toolbar.setSpacing(7)
         layout.addLayout(toolbar)
         layout.addWidget(splitter, stretch=1)
-        self.setLayout(layout)
 
     def on_line_submitted(self, speaker_name: str, text: str) -> None:
         line = self.model.add_line(speaker_name, text)
@@ -901,7 +913,7 @@ class ScriptEditorWindow(QMainWindow):
 
     def __init__(self, vose_lib_path: str | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("aural Studio - 台本エディタ")
+        self.setWindowTitle("Axral Cut Studio — 台本エディタ")
         self.resize(900, 600)
 
         self.panel = ScriptEditorPanel(vose_lib_path)
@@ -919,6 +931,7 @@ class ScriptEditorWindow(QMainWindow):
 
 def main() -> int:
     app = QApplication(sys.argv)
+    apply_axral_theme(app)
     window = ScriptEditorWindow()
     window.show()
     return app.exec()

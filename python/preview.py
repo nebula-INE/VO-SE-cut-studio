@@ -1,4 +1,4 @@
-"""aural Studio - 映像プレビューパネル
+"""Axral Cut Studio - 映像プレビューパネル
 
 C++で実装したVideoDecoder(pybind11経由)からRGBフレームをnumpy配列として
 受け取り、QImageに変換してQLabelに描画する最小構成のプレビュー。
@@ -21,6 +21,7 @@ from PySide6.QtCore import Qt, QTimer, QRectF, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 import aural_engine
+from axral_theme import apply_axral_theme
 
 try:
     from character_renderer import render_character_frame
@@ -48,8 +50,9 @@ class VideoPreviewWidget(QLabel):
 
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("videoPreviewSurface")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet("background-color: #202020; color: #888888;")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumSize(320, 240)
         self.setText("動画が読み込まれていません")
 
@@ -297,6 +300,7 @@ class PreviewPanel(QWidget):
 
     def __init__(self, video_path: str | None = None) -> None:
         super().__init__()
+        self.setObjectName("previewPanel")
 
         self.decoder: aural_engine.VideoDecoder | None = None
         self.is_playing = False
@@ -305,18 +309,22 @@ class PreviewPanel(QWidget):
         self.loop_playback = True
 
         self.preview = VideoPreviewWidget()
-        self.play_button = QPushButton("Pause")
+        self.play_button = QPushButton("再生")
+        self.play_button.setProperty("primary", True)
         self.play_button.clicked.connect(self.toggle_playback)
         self.play_button.setEnabled(False)
 
         controls = QHBoxLayout()
+        controls.setContentsMargins(2, 2, 2, 2)
+        controls.setSpacing(10)
         controls.addWidget(self.play_button)
         controls.addStretch(1)
 
-        layout = QVBoxLayout()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 10)
+        layout.setSpacing(10)
         layout.addWidget(self.preview, stretch=1)
         layout.addLayout(controls)
-        self.setLayout(layout)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance_frame)
@@ -340,7 +348,7 @@ class PreviewPanel(QWidget):
         self.timer.setInterval(interval_ms)
         self.timer.start()
         self.is_playing = True
-        self.play_button.setText("Pause")
+        self.play_button.setText("一時停止")
         self.playback_state_changed.emit(True)
         return True
 
@@ -352,7 +360,7 @@ class PreviewPanel(QWidget):
             self.decoder = None
         self.is_playing = False
         self.play_button.setEnabled(False)
-        self.play_button.setText("Play")
+        self.play_button.setText("再生")
         self.playback_state_changed.emit(False)
         self.current_time_changed.emit(0.0)
 
@@ -392,7 +400,7 @@ class PreviewPanel(QWidget):
             if not self.loop_playback:
                 self.timer.stop()
                 self.is_playing = False
-                self.play_button.setText("Play")
+                self.play_button.setText("再生")
                 self.playback_finished.emit()
                 return
             # Standalone preview retains its historical loop behavior.
@@ -410,7 +418,7 @@ class PreviewPanel(QWidget):
             return
         self.timer.stop()
         self.is_playing = False
-        self.play_button.setText("Play")
+        self.play_button.setText("再生")
         self.playback_state_changed.emit(False)
 
     def resume_playback(self) -> None:
@@ -418,7 +426,7 @@ class PreviewPanel(QWidget):
             return
         self.timer.start()
         self.is_playing = True
-        self.play_button.setText("Pause")
+        self.play_button.setText("一時停止")
         self.playback_state_changed.emit(True)
 
     def toggle_playback(self) -> None:
@@ -475,7 +483,7 @@ class PreviewWindow(QMainWindow):
 
     def __init__(self, video_path: str) -> None:
         super().__init__()
-        self.setWindowTitle(f"aural preview - {video_path}")
+        self.setWindowTitle(f"Axral Cut Studio — プレビュー: {video_path}")
 
         self.panel = PreviewPanel(video_path)
         self.setCentralWidget(self.panel)
@@ -492,6 +500,7 @@ def main() -> int:
         return 1
 
     app = QApplication(sys.argv)
+    apply_axral_theme(app)
     window = PreviewWindow(sys.argv[1])
     window.show()
     return app.exec()

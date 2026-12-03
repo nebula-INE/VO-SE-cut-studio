@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QSize, QRectF, Signal, QSignalBlocker
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFrame,
     QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
@@ -32,7 +33,7 @@ class TimelineCanvas(QWidget):
     selection_changed = Signal(str)
     track_selection_changed = Signal(str)
 
-    LABEL_WIDTH = 132
+    LABEL_WIDTH = 154
     RULER_HEIGHT = 30
     ROW_HEIGHT = 70
     CLIP_INSET = 8
@@ -40,18 +41,19 @@ class TimelineCanvas(QWidget):
     HANDLE_WIDTH = 7
 
     _CLIP_COLORS = {
-        "video": QColor("#315d86"),
-        "audio": QColor("#39765f"),
-        "voice": QColor("#39765f"),
-        "image": QColor("#80613d"),
-        "text": QColor("#6b568e"),
-        "character": QColor("#6b568e"),
-        "motion": QColor("#7a5b77"),
-        "other": QColor("#626b78"),
+        "video": QColor("#315f81"),
+        "audio": QColor("#286c62"),
+        "voice": QColor("#3b668f"),
+        "image": QColor("#876a44"),
+        "text": QColor("#675a93"),
+        "character": QColor("#76558d"),
+        "motion": QColor("#8a5c51"),
+        "other": QColor("#536b83"),
     }
 
     def __init__(self, model: TimelineModel) -> None:
         super().__init__()
+        self.setObjectName("timelineCanvas")
         self.model = model
         self.pixels_per_second = 72
         self.playhead_seconds = 0.0
@@ -219,38 +221,41 @@ class TimelineCanvas(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#151a22"))
+        painter.fillRect(self.rect(), QColor("#0d1726"))
 
         # Ruler and track label header.
-        painter.fillRect(0, 0, self.width(), self.RULER_HEIGHT, QColor("#222b37"))
-        painter.fillRect(0, self.RULER_HEIGHT, self.LABEL_WIDTH, self.height(), QColor("#202833"))
-        painter.setPen(QPen(QColor("#d6dee8")))
+        painter.fillRect(0, 0, self.width(), self.RULER_HEIGHT, QColor("#1b2a3d"))
+        painter.fillRect(
+            0, self.RULER_HEIGHT, self.LABEL_WIDTH, self.height(),
+            QColor("#142236"),
+        )
+        painter.setPen(QPen(QColor("#c3d4e6")))
         painter.setFont(QFont("Sans Serif", 9, QFont.Weight.DemiBold))
-        painter.drawText(12, 20, "TRACK / TIME")
+        painter.drawText(14, 20, "TRACK  /  TIME")
 
         visible_end = max(0, (self.width() - self.LABEL_WIDTH) // self.pixels_per_second)
         for second in range(visible_end + 1):
             x = self.LABEL_WIDTH + second * self.pixels_per_second
-            color = QColor("#667487") if second % 5 == 0 else QColor("#3a4655")
+            color = QColor("#47627d") if second % 5 == 0 else QColor("#25384d")
             painter.setPen(QPen(color, 1))
             painter.drawLine(x, self.RULER_HEIGHT - (10 if second % 5 == 0 else 5), x, self.height())
             if second % 5 == 0:
-                painter.setPen(QPen(QColor("#d6dee8")))
+                painter.setPen(QPen(QColor("#bdcde0")))
                 painter.setFont(QFont("Sans Serif", 8))
                 painter.drawText(x + 4, 19, f"{second // 60:02d}:{second % 60:02d}")
 
         for index, track in enumerate(self.model.tracks):
             y = self.RULER_HEIGHT + index * self.ROW_HEIGHT
-            row_color = QColor("#1a222d") if index % 2 == 0 else QColor("#18202a")
+            row_color = QColor("#111e2e") if index % 2 == 0 else QColor("#101a29")
             painter.fillRect(self.LABEL_WIDTH, y, self.width() - self.LABEL_WIDTH, self.ROW_HEIGHT, row_color)
-            painter.setPen(QPen(QColor("#364251")))
+            painter.setPen(QPen(QColor("#26394f")))
             painter.drawLine(0, y + self.ROW_HEIGHT - 1, self.width(), y + self.ROW_HEIGHT - 1)
-            painter.setPen(QPen(QColor("#e2e8f0") if not track.locked else QColor("#7c8795")))
+            painter.setPen(QPen(QColor("#e1edf8") if not track.locked else QColor("#8293a8")))
             painter.setFont(QFont("Sans Serif", 9, QFont.Weight.DemiBold))
             if track.id == self.selected_track_id:
-                painter.fillRect(0, y, self.LABEL_WIDTH, self.ROW_HEIGHT, QColor("#2c3949"))
+                painter.fillRect(0, y, self.LABEL_WIDTH, self.ROW_HEIGHT, QColor("#20415b"))
             painter.drawText(10, y + 25, track.name)
-            painter.setPen(QPen(QColor("#8996a7")))
+            painter.setPen(QPen(QColor("#8ba0b8")))
             painter.setFont(QFont("Sans Serif", 8))
             state = "LOCKED" if track.locked else track.kind.upper()
             if track.muted:
@@ -270,7 +275,7 @@ class TimelineCanvas(QWidget):
                     continue
                 x = self.LABEL_WIDTH + beat_seconds * self.pixels_per_second
                 is_bar = beat_index % beats_per_bar == 0
-                color = QColor("#536f91") if is_bar else QColor("#34485f")
+                color = QColor("#537da1") if is_bar else QColor("#2d425b")
                 painter.setPen(QPen(
                     color,
                     2 if is_bar else 1,
@@ -279,7 +284,7 @@ class TimelineCanvas(QWidget):
                 painter.drawLine(int(round(x)), self.RULER_HEIGHT, int(round(x)), self.height())
                 if is_bar:
                     bar_number = beat_index // beats_per_bar + 1
-                    painter.setPen(QPen(QColor("#b8cbe0")))
+                    painter.setPen(QPen(QColor("#9bbbd6")))
                     painter.setFont(QFont("Sans Serif", 7))
                     painter.drawText(int(round(x)) + 3, self.RULER_HEIGHT + 11, f"{bar_number}")
 
@@ -293,7 +298,7 @@ class TimelineCanvas(QWidget):
             painter.drawRoundedRect(rect, 5, 5)
             if clip.id in self.selected_clip_ids:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(QColor("#f5d76e"), 2))
+                painter.setPen(QPen(QColor("#83d6ff"), 2))
                 painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 5, 5)
             painter.setPen(QPen(QColor("#ffffff")))
             painter.setFont(QFont("Sans Serif", 8, QFont.Weight.DemiBold))
@@ -311,7 +316,7 @@ class TimelineCanvas(QWidget):
             painter.drawLine(rect.right() - 4, rect.top() + 8, rect.right() - 4, rect.bottom() - 8)
 
         playhead_x = self.LABEL_WIDTH + self.playhead_seconds * self.pixels_per_second
-        painter.setPen(QPen(QColor("#f3d35c"), 2))
+        painter.setPen(QPen(QColor("#ff997f"), 2))
         painter.drawLine(playhead_x, 0, playhead_x, self.height())
         painter.end()
 
@@ -621,11 +626,14 @@ class TimelineEditorWidget(QWidget):
         self._history_limit = 100
 
         self.playback_button = QPushButton("▶ 再生")
+        self.playback_button.setProperty("primary", True)
         self.stop_playback_button = QPushButton("■ 停止")
         self.add_clip_button = QPushButton("＋ クリップ")
+        self.add_clip_button.setProperty("primary", True)
         self.add_track_button = QPushButton("＋ トラック")
         self.split_button = QPushButton("分割")
         self.delete_button = QPushButton("削除")
+        self.delete_button.setProperty("variant", "danger")
         self.zoom_out_button = QPushButton("−")
         self.zoom_in_button = QPushButton("＋")
         self.beat_snap_checkbox = QCheckBox("拍スナップ")
@@ -644,7 +652,9 @@ class TimelineEditorWidget(QWidget):
         self.ripple_delete_button = QPushButton("リップル削除")
         self.ripple_delete_button.setEnabled(False)
         self.selection_label = QLabel("クリップ未選択")
+        self.selection_label.setObjectName("timelineMeta")
         self.status_label = QLabel("ドラッグ: 移動／左右端: トリム")
+        self.status_label.setObjectName("mutedLabel")
 
         self.volume_spinbox = QDoubleSpinBox()
         self.volume_spinbox.setRange(0.0, 100.0)
@@ -725,11 +735,12 @@ class TimelineEditorWidget(QWidget):
 
         self.canvas = TimelineCanvas(self.model)
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("timelineScrollArea")
         self.scroll.setWidget(self.canvas)
         self.scroll.setWidgetResizable(False)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.scroll.setStyleSheet("QScrollArea { border: none; background: #151a22; }")
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         audio_controls = QHBoxLayout()
         audio_controls.addWidget(QLabel("選択音声クリップ"))
@@ -741,8 +752,11 @@ class TimelineEditorWidget(QWidget):
         audio_controls.addWidget(self.fade_out_spinbox)
         audio_controls.addStretch(1)
 
+        self.setObjectName("timelineEditorPanel")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(9)
+        toolbar.setSpacing(7)
         layout.addLayout(toolbar)
         character_controls = QHBoxLayout()
         character_controls.addWidget(QLabel("選択キャラクター"))

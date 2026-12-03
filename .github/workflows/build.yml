@@ -130,6 +130,7 @@ jobs:
             libgl1 \
             libegl1 \
             libpulse0 \
+            libva-drm2 \
             libnss3 \
             libnspr4 \
             libcups2 \

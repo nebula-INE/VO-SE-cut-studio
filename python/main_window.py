@@ -1,4 +1,4 @@
-"""aural Studio - メインウィンドウ
+"""Axral Cut Studio - メインウィンドウ
 
 映像プレビュー(PreviewPanel)を中央に、台本エディタ(ScriptEditorPanel)を
 右側のドッキングパネルとして配置した統合ウィンドウ。
@@ -32,8 +32,11 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QInputDialog,
+    QTabWidget,
+    QToolBar,
 )
 
+from axral_theme import apply_axral_theme
 from preview import PreviewPanel
 from beat_analysis import BeatAnalysisResult, analyze_audio_file
 from audio_reactive import audio_reactive_preset_config, analyze_audio_file as analyze_audio_reactive_file
@@ -466,14 +469,28 @@ class _TimelineFullVideoExportTask(QRunnable):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
+        apply_axral_theme(QApplication.instance())
+        self.setObjectName("axralMainWindow")
         self.setWindowTitle("Axral Cut Studio")
         self.resize(1280, 800)
+        self.setDockNestingEnabled(True)
+        self.setDockOptions(
+            QMainWindow.DockOption.AnimatedDocks
+            | QMainWindow.DockOption.AllowNestedDocks
+            | QMainWindow.DockOption.AllowTabbedDocks
+            | QMainWindow.DockOption.GroupedDragging
+        )
+        self.setTabPosition(
+            Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North
+        )
 
         self.preview_panel = PreviewPanel()
+        self.preview_panel.setObjectName("previewPanel")
         self.preview_panel.loop_playback = False
         self.setCentralWidget(self.preview_panel)
 
         self.script_panel = ScriptEditorPanel(_default_vose_lib_path())
+        self.script_panel.setObjectName("scriptEditorPanel")
         self._project = ProjectDocument.create()
         self._project.script = self.script_panel.model.to_dict()
         self._pending_generated_audio: dict[str, tuple[str, str]] = {}
@@ -542,6 +559,7 @@ class MainWindow(QMainWindow):
         self._autosave_timer.start()
 
         self.script_dock = QDockWidget("台本エディタ", self)
+        self.script_dock.setObjectName("scriptDock")
         self.script_dock.setWidget(self.script_panel)
         self.script_dock.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable
@@ -550,6 +568,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.script_dock)
 
         self.timeline_dock = QDockWidget("タイムライン", self)
+        self.timeline_dock.setObjectName("timelineDock")
         self.timeline_dock.setWidget(self.timeline_panel)
         self.timeline_dock.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable
@@ -590,6 +609,7 @@ class MainWindow(QMainWindow):
             else:
                 self.preview_3d_widget = Head3DPreviewWidget()
             self.preview_3d_dock = QDockWidget("3Dキャラクター / VRMプレビュー", self)
+            self.preview_3d_dock.setObjectName("vrmPreviewDock")
             self.preview_3d_dock.setWidget(self.preview_3d_widget)
             self.preview_3d_dock.setFeatures(
                 QDockWidget.DockWidgetFeature.DockWidgetMovable
@@ -607,7 +627,37 @@ class MainWindow(QMainWindow):
                     )
 
         self._build_menu()
+        self._build_quick_toolbar()
+        self.statusBar().setSizeGripEnabled(False)
         self._refresh_window_title()
+
+    def _build_quick_toolbar(self) -> None:
+        """Expose the most common project actions in a compact, consistent strip."""
+        toolbar = QToolBar("クイック操作", self)
+        toolbar.setObjectName("mainToolbar")
+        toolbar.setMovable(False)
+        toolbar.setFloatable(False)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        toolbar.setContentsMargins(6, 2, 6, 2)
+
+        open_action = toolbar.addAction("プロジェクトを開く")
+        open_action.triggered.connect(self.open_project)
+        save_action = toolbar.addAction("保存")
+        save_action.triggered.connect(self.save_project)
+        toolbar.addSeparator()
+        asset_action = toolbar.addAction("素材を追加")
+        asset_action.triggered.connect(self.add_project_asset)
+        video_action = toolbar.addAction("動画を開く")
+        video_action.triggered.connect(self.open_video_dialog)
+        toolbar.addSeparator()
+        export_action = toolbar.addAction("MP4を書き出す")
+        export_action.triggered.connect(self.export_timeline_full_video)
+        export_button = toolbar.widgetForAction(export_action)
+        if export_button is not None:
+            export_button.setProperty("primary", True)
+            export_button.style().unpolish(export_button)
+            export_button.style().polish(export_button)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
 
     def _build_menu(self) -> None:
         menu_bar = self.menuBar()
@@ -714,7 +764,7 @@ class MainWindow(QMainWindow):
     def _refresh_window_title(self) -> None:
         name = self._project.name or "Untitled"
         dirty_marker = " *" if self._project_dirty else ""
-        self.setWindowTitle(f"aural Studio — {name}{dirty_marker}")
+        self.setWindowTitle(f"Axral Cut Studio — {name}{dirty_marker}")
 
     def _mark_project_dirty(self) -> None:
         self._project_dirty = True
@@ -3167,6 +3217,7 @@ def main() -> int:
         return 0
 
     app = QApplication(sys.argv)
+    apply_axral_theme(app)
     window = MainWindow()
 
     # 起動時に動画パスが渡されていればそのまま読み込む

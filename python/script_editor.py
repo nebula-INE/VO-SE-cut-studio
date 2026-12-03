@@ -49,6 +49,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from axral_theme import apply_axral_theme
+
 try:
     from vose_worker import SynthesisLine, start_synthesis, DEFAULT_VOICEBANK_ROOT
     from voicebank_manager import VoicebankManager
@@ -929,6 +931,7 @@ class ScriptEditorWindow(QMainWindow):
 
 def main() -> int:
     app = QApplication(sys.argv)
+    apply_axral_theme(app)
     window = ScriptEditorWindow()
     window.show()
     return app.exec()

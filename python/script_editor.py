@@ -1,4 +1,4 @@
-"""aural Studio - チャット型台本エディタ(骨組み)
+"""Axral Cut Studio - チャット型台本エディタ
 
 話者を選んでセリフを入力すると、チャット風のトランスクリプト表示と、
 下部のタイムライン(尺の目安つき)に自動で反映される。
@@ -911,7 +911,7 @@ class ScriptEditorWindow(QMainWindow):
 
     def __init__(self, vose_lib_path: str | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("aural Studio - 台本エディタ")
+        self.setWindowTitle("Axral Cut Studio — 台本エディタ")
         self.resize(900, 600)
 
         self.panel = ScriptEditorPanel(vose_lib_path)

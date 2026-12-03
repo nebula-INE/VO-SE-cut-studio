@@ -17,6 +17,7 @@ from timeline_video_render import (
     _render_vrm_sequence,
     _character_lane_assignments,
     _motion_entries_for_character,
+    _voice_entries_for_character,
 )
 
 
@@ -799,3 +800,115 @@ def test_render_timeline_video_applies_audio_reactive_filters_from_cached_analys
     assert "cos(2*PI*(t-0.250000)*120.000000/60)" in captured["graph"]
     assert result.output_path == output.resolve()
     assert output.read_bytes() == b"reactive mp4"
+
+
+def test_voice_entries_are_paired_to_character_tracks_without_cross_talk():
+    model = TimelineModel.create_default()
+    character_one = next(track for track in model.tracks if track.kind == "overlay")
+    voice_one = next(track for track in model.tracks if track.kind == "audio")
+    character_two = model.add_track("Overlay 2", "overlay")
+    voice_two = model.add_track("Voice 2", "audio")
+    actor_a = model.add_clip(
+        character_one.id, "character", "actor A", 2.0, asset_id="actor-a.vrm"
+    )
+    actor_b = model.add_clip(
+        character_two.id, "character", "actor B", 2.0, asset_id="actor-b.vrm"
+    )
+    voice_a = model.add_clip(
+        voice_one.id, "voice", "voice A", 2.0, asset_id="voice-a"
+    )
+    voice_b = model.add_clip(
+        voice_two.id, "voice", "voice B", 2.0, asset_id="voice-b"
+    )
+    frames_a = [{"time": 0.0, "mouth_openness": 0.2}]
+    frames_b = [{"time": 0.0, "mouth_openness": 0.9}]
+    voice_entries = [(voice_a, frames_a), (voice_b, frames_b)]
+
+    assigned_a = _voice_entries_for_character(model, actor_a, voice_entries)
+    assigned_b = _voice_entries_for_character(model, actor_b, voice_entries)
+
+    assert assigned_a == [(voice_a, frames_a)]
+    assert assigned_b == [(voice_b, frames_b)]
+
+
+def test_single_voice_track_remains_shared_for_multiple_character_tracks():
+    model = TimelineModel.create_default()
+    character_one = next(track for track in model.tracks if track.kind == "overlay")
+    character_two = model.add_track("Overlay 2", "overlay")
+    voice_track = next(track for track in model.tracks if track.kind == "audio")
+    actor_a = model.add_clip(
+        character_one.id, "character", "actor A", 2.0, asset_id="actor-a.vrm"
+    )
+    actor_b = model.add_clip(
+        character_two.id, "character", "actor B", 2.0, asset_id="actor-b.vrm"
+    )
+    voice = model.add_clip(
+        voice_track.id, "voice", "shared voice", 2.0, asset_id="voice"
+    )
+    frames = [{"time": 0.0, "mouth_openness": 0.7}]
+    entries = [(voice, frames)]
+
+    assert _voice_entries_for_character(model, actor_a, entries) == entries
+    assert _voice_entries_for_character(model, actor_b, entries) == entries
+
+
+def test_hidden_first_tracks_do_not_shift_motion_or_voice_pairing():
+    model = TimelineModel.create_default()
+    character_one = next(track for track in model.tracks if track.kind == "overlay")
+    motion_one = next(track for track in model.tracks if track.kind == "motion")
+    voice_one = next(track for track in model.tracks if track.kind == "audio")
+    character_two = model.add_track("Overlay 2", "overlay")
+    motion_two = model.add_track("Motion 2", "motion")
+    voice_two = model.add_track("Voice 2", "audio")
+    model.add_clip(
+        character_one.id, "character", "actor A", 2.0, asset_id="actor-a.vrm"
+    )
+    character_b = model.add_clip(
+        character_two.id, "character", "actor B", 2.0, asset_id="actor-b.vrm"
+    )
+    model.add_clip(
+        motion_one.id, "motion", "motion A", 2.0, asset_id="motion-a"
+    )
+    motion_b = model.add_clip(
+        motion_two.id, "motion", "motion B", 2.0, asset_id="motion-b"
+    )
+    model.add_clip(
+        voice_one.id, "voice", "voice A", 2.0, asset_id="voice-a"
+    )
+    voice_b = model.add_clip(
+        voice_two.id, "voice", "voice B", 2.0, asset_id="voice-b"
+    )
+    character_one.visible = False
+    motion_one.muted = True
+    voice_one.muted = True
+
+    paired_motion = _motion_entries_for_character(
+        model, character_b, [(motion_b, [{"time": 0.0}])]
+    )
+    paired_voice = _voice_entries_for_character(
+        model, character_b, [(voice_b, [{"time": 0.0}])]
+    )
+
+    assert paired_motion == [(motion_b, [{"time": 0.0}])]
+    assert paired_voice == [(voice_b, [{"time": 0.0}])]
+
+
+def test_empty_extra_motion_track_does_not_disable_single_track_sharing():
+    model = TimelineModel.create_default()
+    character_one = next(track for track in model.tracks if track.kind == "overlay")
+    character_two = model.add_track("Overlay 2", "overlay")
+    motion_one = next(track for track in model.tracks if track.kind == "motion")
+    model.add_track("Motion 2", "motion")
+    actor_a = model.add_clip(
+        character_one.id, "character", "actor A", 2.0, asset_id="actor-a.vrm"
+    )
+    actor_b = model.add_clip(
+        character_two.id, "character", "actor B", 2.0, asset_id="actor-b.vrm"
+    )
+    motion = model.add_clip(
+        motion_one.id, "motion", "shared motion", 2.0, asset_id="motion"
+    )
+    entries = [(motion, [{"time": 0.0}])]
+
+    assert _motion_entries_for_character(model, actor_a, entries) == entries
+    assert _motion_entries_for_character(model, actor_b, entries) == entries

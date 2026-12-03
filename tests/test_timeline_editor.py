@@ -456,3 +456,52 @@ def test_beat_grid_snap_takes_priority_over_magnetic_clip_edges(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+def test_undo_redo_history_obeys_a_total_snapshot_memory_budget(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    editor = TimelineEditorWidget(model)
+    editor.canvas.selected_track_id = track.id
+    editor._on_track_selection_changed(track.id)
+    editor._history_byte_limit = editor._history_current_size * 2
+
+    editor.toggle_selected_track_lock()
+    editor.toggle_selected_track_lock()
+    editor.toggle_selected_track_lock()
+
+    assert editor._undo_history
+    assert editor._undo_history_bytes <= editor._history_byte_limit
+    assert len(editor._undo_history) == len(editor._undo_history_sizes)
+
+    editor.undo()
+    assert model.get_track(track.id).locked is False
+    assert editor._redo_history_bytes <= editor._history_byte_limit
+    editor.redo()
+    assert model.get_track(track.id).locked is True
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_replacing_timeline_model_clears_snapshot_memory_accounting(qapp):
+    editor = TimelineEditorWidget(TimelineModel.create_default())
+    track = next(item for item in editor.model.tracks if item.kind == "video")
+    editor.canvas.selected_track_id = track.id
+    editor._on_track_selection_changed(track.id)
+    editor.toggle_selected_track_lock()
+
+    assert editor._undo_history
+    editor.set_model(TimelineModel.create_default())
+
+    assert editor._undo_history == []
+    assert editor._redo_history == []
+    assert editor._undo_history_bytes == 0
+    assert editor._redo_history_bytes == 0
+    assert editor._undo_history_sizes == []
+    assert editor._redo_history_sizes == []
+    assert not editor.undo_button.isEnabled()
+    assert not editor.redo_button.isEnabled()
+
+    editor.close()
+    editor.deleteLater()

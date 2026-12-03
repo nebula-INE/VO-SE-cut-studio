@@ -48,8 +48,9 @@ class VideoPreviewWidget(QLabel):
 
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("videoPreviewSurface")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet("background-color: #202020; color: #888888;")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumSize(320, 240)
         self.setText("動画が読み込まれていません")
 
@@ -297,6 +298,7 @@ class PreviewPanel(QWidget):
 
     def __init__(self, video_path: str | None = None) -> None:
         super().__init__()
+        self.setObjectName("previewPanel")
 
         self.decoder: aural_engine.VideoDecoder | None = None
         self.is_playing = False
@@ -306,17 +308,21 @@ class PreviewPanel(QWidget):
 
         self.preview = VideoPreviewWidget()
         self.play_button = QPushButton("Pause")
+        self.play_button.setProperty("primary", True)
         self.play_button.clicked.connect(self.toggle_playback)
         self.play_button.setEnabled(False)
 
         controls = QHBoxLayout()
+        controls.setContentsMargins(2, 2, 2, 2)
+        controls.setSpacing(10)
         controls.addWidget(self.play_button)
         controls.addStretch(1)
 
-        layout = QVBoxLayout()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 10)
+        layout.setSpacing(10)
         layout.addWidget(self.preview, stretch=1)
         layout.addLayout(controls)
-        self.setLayout(layout)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance_frame)

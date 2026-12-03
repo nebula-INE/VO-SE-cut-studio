@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 import aural_engine
+from axral_theme import apply_axral_theme
 
 try:
     from character_renderer import render_character_frame
@@ -399,7 +400,7 @@ class PreviewPanel(QWidget):
             if not self.loop_playback:
                 self.timer.stop()
                 self.is_playing = False
-                self.play_button.setText("Play")
+                self.play_button.setText("再生")
                 self.playback_finished.emit()
                 return
             # Standalone preview retains its historical loop behavior.
@@ -417,7 +418,7 @@ class PreviewPanel(QWidget):
             return
         self.timer.stop()
         self.is_playing = False
-        self.play_button.setText("Play")
+        self.play_button.setText("再生")
         self.playback_state_changed.emit(False)
 
     def resume_playback(self) -> None:
@@ -425,7 +426,7 @@ class PreviewPanel(QWidget):
             return
         self.timer.start()
         self.is_playing = True
-        self.play_button.setText("Pause")
+        self.play_button.setText("一時停止")
         self.playback_state_changed.emit(True)
 
     def toggle_playback(self) -> None:
@@ -499,6 +500,7 @@ def main() -> int:
         return 1
 
     app = QApplication(sys.argv)
+    apply_axral_theme(app)
     window = PreviewWindow(sys.argv[1])
     window.show()
     return app.exec()

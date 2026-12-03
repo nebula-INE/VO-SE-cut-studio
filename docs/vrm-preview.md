@@ -58,8 +58,10 @@ time. Overlapping characters are automatically arranged in horizontal stage
 lanes in timeline track order; clips in separate time ranges reuse the available
 lanes. A single character keeps the original lower-left placement.
 
-For independent motion, place each character on its own visible Overlay/Other
-track and create corresponding visible Motion tracks in the same order. When
+For independent motion, place each character on its own Overlay/Other
+track and create corresponding Motion tracks in the same order. Track order is
+a stable pairing: muting or hiding an earlier track does not shift later
+characters onto another actor's motion. When
 multiple unlocked tracks of the matching type exist, importing an asset asks
 which track should receive it and displays each track's current clip count. This
 lets you direct each character and motion recording to its intended lane. When
@@ -68,6 +70,15 @@ character track uses the first Motion track, the second uses the second, and so
 on. A single visible Motion track remains shared across character tracks for
 backward compatibility. Overlapping motion clips on the same paired track are
 rejected as ambiguous instead of silently mixing two poses.
+
+For independent speech, place each character track's voice clips on a matching
+Audio track. When multiple character tracks and multiple Audio tracks contain Voice clips,
+track order pairs character 1 with voice track 1, character 2 with voice track
+2, and so on. Muted, hidden, or disabled tracks retain their assigned slot and
+do not cause the remaining actors to be renumbered. A single voice track remains shared for older
+projects. This pairing is used by both the live selected-character preview and
+offline MP4 export, so one actor's dialogue no longer drives another actor's
+mouth. A character track without a paired voice track stays silent.
 
 When several VRM character clips overlap, the 3D preview shows the selected active character. Click another active character clip in the timeline to switch the preview; its paired Motion track is applied. When no active character clip is selected, the first visible actor in track order is previewed. The preview viewport currently displays one actor at a time, while MP4 export composites all visible overlapping characters.
 

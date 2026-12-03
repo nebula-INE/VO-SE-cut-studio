@@ -1,6 +1,7 @@
 """Qt timeline editor with non-destructive move, trim, split and delete operations."""
 from __future__ import annotations
 
+import json
 import math
 
 from PySide6.QtCore import Qt, QSize, QRectF, Signal, QSignalBlocker
@@ -621,9 +622,17 @@ class TimelineEditorWidget(QWidget):
         self.beat_grid_config: dict[str, float | int | bool] | None = None
         self._undo_history: list[dict] = []
         self._redo_history: list[dict] = []
+        self._undo_history_sizes: list[int] = []
+        self._redo_history_sizes: list[int] = []
+        self._undo_history_bytes = 0
+        self._redo_history_bytes = 0
         self._history_restoring = False
         self._history_current_state = self.model.to_dict()
+        self._history_current_size = self._history_snapshot_size(
+            self._history_current_state
+        )
         self._history_limit = 100
+        self._history_byte_limit = 64 * 1024 * 1024
 
         self.playback_button = QPushButton("▶ 再生")
         self.playback_button.setProperty("primary", True)
@@ -813,6 +822,47 @@ class TimelineEditorWidget(QWidget):
         self.character_scale_spinbox.valueChanged.connect(self._apply_character_controls)
         self.character_rotation_spinbox.valueChanged.connect(self._apply_character_controls)
 
+    @staticmethod
+    def _history_snapshot_size(snapshot: dict) -> int:
+        """Estimate the retained JSON snapshot size for bounded undo memory."""
+        try:
+            # Default JSON escaping produces ASCII text, so character count
+            # is also an exact encoded-byte count without a second large buffer.
+            return 4 * len(
+                json.dumps(snapshot, separators=(",", ":"), allow_nan=False)
+            )
+        except (TypeError, ValueError):
+            return len(repr(snapshot).encode("utf-8", errors="replace"))
+
+    def _trim_undo_history(self) -> None:
+        while (
+            self._undo_history
+            and (
+                len(self._undo_history) > self._history_limit
+                or self._undo_history_bytes > self._history_byte_limit
+            )
+        ):
+            self._undo_history.pop(0)
+            self._undo_history_bytes -= self._undo_history_sizes.pop(0)
+
+    def _trim_redo_history(self) -> None:
+        while (
+            self._redo_history
+            and (
+                len(self._redo_history) > self._history_limit
+                or self._redo_history_bytes > self._history_byte_limit
+            )
+        ):
+            # The redo target is at the end of the list. Drop the farthest
+            # future snapshot first so the next redo operation remains valid.
+            self._redo_history.pop(0)
+            self._redo_history_bytes -= self._redo_history_sizes.pop(0)
+
+    def _clear_redo_history(self) -> None:
+        self._redo_history.clear()
+        self._redo_history_sizes.clear()
+        self._redo_history_bytes = 0
+
     def _sync_history_controls(self) -> None:
         self.undo_button.setEnabled(bool(self._undo_history))
         self.redo_button.setEnabled(bool(self._redo_history))
@@ -827,15 +877,16 @@ class TimelineEditorWidget(QWidget):
         if snapshot == self._history_current_state:
             return
         self._undo_history.append(self._history_current_state)
-        if len(self._undo_history) > self._history_limit:
-            del self._undo_history[0]
+        self._undo_history_sizes.append(self._history_current_size)
+        self._undo_history_bytes += self._history_current_size
+        self._trim_undo_history()
         self._history_current_state = snapshot
-        self._redo_history.clear()
+        self._history_current_size = self._history_snapshot_size(snapshot)
+        self._clear_redo_history()
         self._sync_history_controls()
 
     def _restore_history(self, snapshot: dict) -> None:
         restored = TimelineModel.from_dict(snapshot)
-        selected_id = self.selected_clip_id
         self.model.tracks = restored.tracks
         self.model.clips = restored.clips
         self.model.frame_rate = restored.frame_rate
@@ -856,20 +907,31 @@ class TimelineEditorWidget(QWidget):
         finally:
             self._history_restoring = False
         self._history_current_state = self.model.to_dict()
+        self._history_current_size = self._history_snapshot_size(
+            self._history_current_state
+        )
         self._sync_history_controls()
 
     def undo(self) -> None:
         if not self._undo_history:
             return
         target = self._undo_history.pop()
+        self._undo_history_bytes -= self._undo_history_sizes.pop()
         self._redo_history.append(self._history_current_state)
+        self._redo_history_sizes.append(self._history_current_size)
+        self._redo_history_bytes += self._history_current_size
+        self._trim_redo_history()
         self._restore_history(target)
 
     def redo(self) -> None:
         if not self._redo_history:
             return
         target = self._redo_history.pop()
+        self._redo_history_bytes -= self._redo_history_sizes.pop()
         self._undo_history.append(self._history_current_state)
+        self._undo_history_sizes.append(self._history_current_size)
+        self._undo_history_bytes += self._history_current_size
+        self._trim_undo_history()
         self._restore_history(target)
 
     def set_beat_grid_config(self, config: dict | None) -> None:
@@ -1105,7 +1167,14 @@ class TimelineEditorWidget(QWidget):
         self._sync_track_lock_button()
         self._undo_history.clear()
         self._redo_history.clear()
+        self._undo_history_sizes.clear()
+        self._redo_history_sizes.clear()
+        self._undo_history_bytes = 0
+        self._redo_history_bytes = 0
         self._history_current_state = self.model.to_dict()
+        self._history_current_size = self._history_snapshot_size(
+            self._history_current_state
+        )
         self._sync_history_controls()
         self._on_selection_changed("")
 

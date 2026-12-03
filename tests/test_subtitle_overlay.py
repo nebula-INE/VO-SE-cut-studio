@@ -60,8 +60,9 @@ def test_render_subtitle_png_uses_speaker_color_accent(tmp_path, monkeypatch):
     )
 
     with subtitle_overlay.Image.open(output) as image:
-        pixels = set(image.getdata())
-        assert (217, 74, 74, 255) in pixels
+        colors = image.getcolors(maxcolors=image.width * image.height)
+        assert colors is not None
+        assert (217, 74, 74, 255) in {color for _count, color in colors}
         assert image.getpixel((0, 0))[3] == 0
 
 

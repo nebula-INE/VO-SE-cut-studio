@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QSize, QRectF, Signal, QSignalBlocker
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFrame,
     QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
@@ -739,7 +740,7 @@ class TimelineEditorWidget(QWidget):
         self.scroll.setWidgetResizable(False)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
 
         audio_controls = QHBoxLayout()
         audio_controls.addWidget(QLabel("選択音声クリップ"))

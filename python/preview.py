@@ -1,4 +1,4 @@
-"""aural Studio - 映像プレビューパネル
+"""Axral Cut Studio - 映像プレビューパネル
 
 C++で実装したVideoDecoder(pybind11経由)からRGBフレームをnumpy配列として
 受け取り、QImageに変換してQLabelに描画する最小構成のプレビュー。
@@ -308,7 +308,7 @@ class PreviewPanel(QWidget):
         self.loop_playback = True
 
         self.preview = VideoPreviewWidget()
-        self.play_button = QPushButton("Pause")
+        self.play_button = QPushButton("再生")
         self.play_button.setProperty("primary", True)
         self.play_button.clicked.connect(self.toggle_playback)
         self.play_button.setEnabled(False)
@@ -347,7 +347,7 @@ class PreviewPanel(QWidget):
         self.timer.setInterval(interval_ms)
         self.timer.start()
         self.is_playing = True
-        self.play_button.setText("Pause")
+        self.play_button.setText("一時停止")
         self.playback_state_changed.emit(True)
         return True
 
@@ -359,7 +359,7 @@ class PreviewPanel(QWidget):
             self.decoder = None
         self.is_playing = False
         self.play_button.setEnabled(False)
-        self.play_button.setText("Play")
+        self.play_button.setText("再生")
         self.playback_state_changed.emit(False)
         self.current_time_changed.emit(0.0)
 
@@ -482,7 +482,7 @@ class PreviewWindow(QMainWindow):
 
     def __init__(self, video_path: str) -> None:
         super().__init__()
-        self.setWindowTitle(f"aural preview - {video_path}")
+        self.setWindowTitle(f"Axral Cut Studio — プレビュー: {video_path}")
 
         self.panel = PreviewPanel(video_path)
         self.setCentralWidget(self.panel)

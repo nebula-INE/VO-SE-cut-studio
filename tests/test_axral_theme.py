@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
 from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication
 
 from axral_theme import AXRAL_STYLESHEET, THEME_COLORS, apply_axral_theme
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
 
 
 def test_axral_theme_applies_consistent_fusion_palette(qapp):

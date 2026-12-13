@@ -45,6 +45,7 @@ class ProjectBrowserWidget(QWidget):
         self.setObjectName("projectBrowserPanel")
         self._assets: list[ProjectAsset] = []
         self._asset_status: dict[str, tuple[bool, str]] = {}
+        self._missing_count = 0
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("素材名・ファイル名を検索...")
@@ -136,6 +137,7 @@ class ProjectBrowserWidget(QWidget):
                 item.setForeground(QColor("#ef8b91"))
             self.asset_list.addItem(item)
 
+        self._missing_count = missing_count
         total = len(self._assets)
         if total == 0:
             self.status_label.setText("素材はまだありません。上のボタンから追加できます。")
@@ -209,8 +211,11 @@ class ProjectBrowserWidget(QWidget):
         if self._assets and visible == 0:
             self.status_label.setText("条件に一致する素材はありません")
         elif self._assets:
-            self.status_label.setText(
+            summary = (
                 f"{visible} / {len(self._assets)} 件を表示"
                 if query or selected_kind
                 else f"{len(self._assets)} 件の素材"
             )
+            if self._missing_count:
+                summary += f" · {self._missing_count} 件が見つかりません"
+            self.status_label.setText(summary)

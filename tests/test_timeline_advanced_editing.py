@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication
+
+from timeline_editor import TimelineEditorWidget
+from timeline_model import TimelineError, TimelineModel
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+    for widget in app.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+def _mouse_event(event_type, x: float, y: float, button, buttons) -> QMouseEvent:
+    return QMouseEvent(
+        event_type,
+        QPointF(x, y),
+        button,
+        buttons,
+        Qt.KeyboardModifier.NoModifier,
+    )
+
+
+def _drag_clip_to_track(editor: TimelineEditorWidget, clip, target_track) -> None:
+    canvas = editor.canvas
+    rect = canvas._clip_rect(clip)
+    assert rect is not None
+    x = rect.center().x()
+    source_y = rect.center().y()
+    target_index = editor.model.tracks.index(target_track)
+    target_y = (
+        canvas.RULER_HEIGHT
+        + target_index * canvas.ROW_HEIGHT
+        + canvas.CLIP_INSET
+        + canvas.CLIP_HEIGHT / 2
+    )
+    canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        x, source_y,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+    ))
+    canvas.mouseMoveEvent(_mouse_event(
+        QEvent.Type.MouseMove,
+        x, target_y,
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.LeftButton,
+    ))
+    canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        x, target_y,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+    ))
+
+
+def test_group_ids_round_trip_and_plain_click_selects_all_members(qapp):
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "scene", 2.0, start=1.0, asset_id="scene")
+    second = model.add_clip(audio.id, "audio", "music", 3.0, start=4.0, asset_id="music")
+
+    grouped = model.group_clips({first.id, second.id})
+    assert len(grouped) == 2
+    assert first.group_id is not None
+    assert first.group_id == second.group_id
+
+    restored = TimelineModel.from_dict(model.to_dict())
+    restored_first = restored.get_clip(first.id)
+    restored_second = restored.get_clip(second.id)
+    assert restored_first is not None and restored_second is not None
+    assert restored_first.group_id == restored_second.group_id == first.group_id
+
+    editor = TimelineEditorWidget(restored)
+    editor.canvas._select_clip_with_modifiers(
+        restored_first, Qt.KeyboardModifier.NoModifier
+    )
+    assert editor.canvas.selected_clip_ids == {first.id, second.id}
+    assert editor.ungroup_button.isEnabled()
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_duplicate_one_group_member_duplicates_whole_group_and_preserves_properties():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(
+        video.id, "video", "scene", 2.0, start=1.0, source_in=0.5, asset_id="scene"
+    )
+    second = model.add_clip(
+        audio.id, "audio", "music", 3.0, start=4.0, source_in=1.0,
+        asset_id="music", volume=0.65, fade_in=0.2, fade_out=0.6,
+    )
+    model.group_clips({first.id, second.id})
+
+    duplicated = model.duplicate_clips({first.id})
+
+    assert len(duplicated) == 2
+    copies = {clip.kind: clip for clip in duplicated}
+    assert copies["video"].start == pytest.approx(6.0)
+    assert copies["audio"].start == pytest.approx(9.0)
+    assert copies["video"].source_in == pytest.approx(0.5)
+    assert copies["audio"].volume == pytest.approx(0.65)
+    assert copies["audio"].fade_in == pytest.approx(0.2)
+    assert copies["audio"].fade_out == pytest.approx(0.6)
+    assert copies["video"].group_id == copies["audio"].group_id
+    assert copies["video"].group_id != first.group_id
+    assert copies["video"].auto_generated is False
+
+
+def test_group_and_ungroup_are_atomic_when_a_selected_track_is_locked():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    first = model.add_clip(video.id, "video", "first", 1.0, asset_id="first")
+    second = model.add_clip(video.id, "video", "second", 1.0, start=2.0, asset_id="second")
+    video.locked = True
+
+    with pytest.raises(TimelineError, match="Track is locked"):
+        model.group_clips({first.id, second.id})
+    assert first.group_id is None
+    assert second.group_id is None
+
+    video.locked = False
+    model.group_clips({first.id, second.id})
+    video.locked = True
+    with pytest.raises(TimelineError, match="Track is locked"):
+        model.ungroup_clips({first.id})
+    assert first.group_id == second.group_id
+
+
+def test_editor_duplicate_group_and_ungroup_are_undoable(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 1.0, start=1.0, asset_id="first")
+    second = model.add_clip(track.id, "video", "second", 1.0, start=3.0, asset_id="second")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selection({first.id, second.id}, first.id)
+
+    editor.group_selected()
+    original_group = first.group_id
+    assert original_group is not None
+    editor.undo()
+    assert first.group_id is None and second.group_id is None
+    editor.redo()
+    assert first.group_id == second.group_id == original_group
+
+    editor.canvas._select_clip_with_modifiers(first, Qt.KeyboardModifier.NoModifier)
+    editor.duplicate_selected()
+    copies = [clip for clip in model.clips if clip.id not in {first.id, second.id}]
+    assert len(copies) == 2
+    assert copies[0].group_id == copies[1].group_id
+    assert copies[0].group_id != original_group
+    editor.undo()
+    assert len(model.clips) == 2
+
+    editor.canvas._select_clip_with_modifiers(first, Qt.KeyboardModifier.NoModifier)
+    editor.ungroup_selected()
+    assert first.group_id is None and second.group_id is None
+    editor.undo()
+    assert first.group_id == second.group_id == original_group
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_drag_drop_moves_single_clip_to_compatible_track_and_is_undoable(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    source_track = next(track for track in model.tracks if track.kind == "video")
+    destination_track = model.add_track("Video 2", "video")
+    clip = model.add_clip(
+        source_track.id, "video", "scene", 2.0, start=2.0, asset_id="scene"
+    )
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 700)
+
+    _drag_clip_to_track(editor, clip, destination_track)
+
+    assert clip.track_id == destination_track.id
+    editor.undo()
+    assert model.get_clip(clip.id).track_id == source_track.id
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_drag_drop_rejects_incompatible_track_without_partial_move(qapp):
+    model = TimelineModel.create_default()
+    source_track = next(track for track in model.tracks if track.kind == "video")
+    destination_track = next(track for track in model.tracks if track.kind == "audio")
+    clip = model.add_clip(
+        source_track.id, "video", "scene", 2.0, start=2.0, asset_id="scene"
+    )
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 700)
+
+    _drag_clip_to_track(editor, clip, destination_track)
+
+    assert clip.track_id == source_track.id
+    assert not editor.undo_button.isEnabled()
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_multi_select_drag_drop_moves_all_clips_by_same_track_offset(qapp):
+    model = TimelineModel.create_default()
+    source_track = next(track for track in model.tracks if track.kind == "video")
+    destination_track = model.add_track("Video 2", "video")
+    first = model.add_clip(source_track.id, "video", "first", 1.0, start=1.0, asset_id="first")
+    second = model.add_clip(source_track.id, "video", "second", 1.0, start=3.0, asset_id="second")
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 700)
+    editor.canvas._set_selection({first.id, second.id}, first.id)
+
+    _drag_clip_to_track(editor, first, destination_track)
+
+    assert first.track_id == destination_track.id
+    assert second.track_id == destination_track.id
+    assert second.start - first.start == pytest.approx(2.0)
+    editor.undo()
+    assert first.track_id == source_track.id
+    assert second.track_id == source_track.id
+
+    editor.close()
+    editor.deleteLater()

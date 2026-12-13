@@ -96,6 +96,19 @@ def test_group_ids_round_trip_and_plain_click_selects_all_members(qapp):
     editor.deleteLater()
 
 
+def test_splitting_a_grouped_clip_keeps_both_parts_in_the_group():
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    first = model.add_clip(track.id, "video", "first", 4.0, asset_id="first")
+    sibling = model.add_clip(track.id, "video", "sibling", 2.0, start=5.0, asset_id="sibling")
+    group_id = model.group_clips({first.id, sibling.id})[0].group_id
+
+    left, right = model.split_clip(first.id, 2.0)
+
+    assert left.group_id == right.group_id == sibling.group_id == group_id
+    assert len(model._expand_grouped_clip_ids({right.id})) == 3
+
+
 def test_duplicate_one_group_member_duplicates_whole_group_and_preserves_properties():
     model = TimelineModel.create_default()
     video = next(track for track in model.tracks if track.kind == "video")

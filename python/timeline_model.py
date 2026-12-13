@@ -817,6 +817,7 @@ class TimelineModel:
             source_in=clip.source_in + left_duration,
             asset_id=clip.asset_id,
             script_line_id=clip.script_line_id,
+            group_id=clip.group_id,
             auto_generated=False,
             enabled=clip.enabled,
             volume=clip.volume,

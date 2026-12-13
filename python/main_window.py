@@ -3059,7 +3059,7 @@ class MainWindow(QMainWindow):
                     duration = audio.getnframes() / float(audio.getframerate())
                 if duration >= 0.05:
                     return duration
-            except (OSError, wave.Error, ProjectError, ZeroDivisionError):
+            except (EOFError, OSError, wave.Error, ProjectError, ZeroDivisionError):
                 pass
             try:
                 if path is None:

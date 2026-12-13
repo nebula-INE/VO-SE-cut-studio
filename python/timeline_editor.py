@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from timeline_model import (
     MIN_CLIP_DURATION_SEC,
+    TRACK_CLIP_KINDS,
     TimelineClip,
     TimelineError,
     TimelineModel,
@@ -72,6 +73,8 @@ class TimelineCanvas(QWidget):
         self._original_duration = 0.0
         self._original_source_in = 0.0
         self._drag_changed = False
+        self._drop_target_track_id: str | None = None
+        self._drop_target_valid = True
         self.beat_grid: dict[str, float | int] | None = None
         self.snap_to_beats = False
         self.frame_snap_enabled = True
@@ -100,6 +103,8 @@ class TimelineCanvas(QWidget):
         self._drag_clip_id = None
         self._drag_originals.clear()
         self._ripple_originals.clear()
+        self._drop_target_track_id = None
+        self._drop_target_valid = True
         self.playhead_seconds = 0.0
         self.refresh()
 
@@ -219,6 +224,29 @@ class TimelineCanvas(QWidget):
         original = self._drag_originals.get(self._drag_clip_id or "")
         return original.get("track_id") if original else None
 
+    def _can_drop_on_track(self, target_track) -> bool:
+        """Validate a vertical drop for every selected clip before moving any."""
+        if target_track is None:
+            return True
+        origin_track_id = self._originals_track_id()
+        origin_track = self.model.get_track(origin_track_id or "")
+        if origin_track is None:
+            return False
+        row_delta = self.model.tracks.index(target_track) - self.model.tracks.index(origin_track)
+        for clip_id, original in self._drag_originals.items():
+            clip = self.model.get_clip(clip_id)
+            source_track = self.model.get_track(original["track_id"])
+            if clip is None or source_track is None:
+                return False
+            source_index = self.model.tracks.index(source_track)
+            destination_index = source_index + row_delta
+            if not 0 <= destination_index < len(self.model.tracks):
+                return False
+            destination = self.model.tracks[destination_index]
+            if destination.locked or clip.kind not in TRACK_CLIP_KINDS[destination.kind]:
+                return False
+        return True
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -249,6 +277,17 @@ class TimelineCanvas(QWidget):
             y = self.RULER_HEIGHT + index * self.ROW_HEIGHT
             row_color = QColor("#111e2e") if index % 2 == 0 else QColor("#101a29")
             painter.fillRect(self.LABEL_WIDTH, y, self.width() - self.LABEL_WIDTH, self.ROW_HEIGHT, row_color)
+            if track.id == self._drop_target_track_id:
+                target_color = QColor("#174b45") if self._drop_target_valid else QColor("#542d36")
+                painter.fillRect(
+                    self.LABEL_WIDTH, y, self.width() - self.LABEL_WIDTH,
+                    self.ROW_HEIGHT, target_color,
+                )
+                painter.setPen(QPen(QColor("#70d9bd") if self._drop_target_valid else QColor("#ef8b91"), 2))
+                painter.drawRect(
+                    self.LABEL_WIDTH + 1, y + 1,
+                    max(0, self.width() - self.LABEL_WIDTH - 2), self.ROW_HEIGHT - 2,
+                )
             painter.setPen(QPen(QColor("#26394f")))
             painter.drawLine(0, y + self.ROW_HEIGHT - 1, self.width(), y + self.ROW_HEIGHT - 1)
             painter.setPen(QPen(QColor("#e1edf8") if not track.locked else QColor("#8293a8")))
@@ -312,6 +351,14 @@ class TimelineCanvas(QWidget):
                 int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                 label,
             )
+            if clip.group_id is not None:
+                painter.setPen(QPen(QColor("#d8eaff")))
+                painter.setFont(QFont("Sans Serif", 7, QFont.Weight.Bold))
+                painter.drawText(
+                    rect.adjusted(0, 3, -7, 0),
+                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop),
+                    "G",
+                )
             painter.setPen(QPen(color.lighter(175), 2))
             painter.drawLine(rect.left() + 4, rect.top() + 8, rect.left() + 4, rect.bottom() - 8)
             painter.drawLine(rect.right() - 4, rect.top() + 8, rect.right() - 4, rect.bottom() - 8)
@@ -348,6 +395,8 @@ class TimelineCanvas(QWidget):
             self.update()
             return
 
+        self._drop_target_track_id = None
+        self._drop_target_valid = True
         self._select_clip_with_modifiers(clip, event.modifiers())
         # Ctrl-click on an already selected clip toggles it off; do not start a drag.
         if clip.id not in self.selected_clip_ids:
@@ -409,12 +458,17 @@ class TimelineCanvas(QWidget):
         ) / self.pixels_per_second
         try:
             if self._drag_mode == "move":
+                target_track = self._track_at_y(float(event.position().y()))
+                self._drop_target_track_id = target_track.id if target_track is not None else None
+                self._drop_target_valid = self._can_drop_on_track(target_track)
+                self.update()
+                if not self._drop_target_valid:
+                    raise TimelineError("移動先トラックがロックされているか、クリップの種類に対応していません")
                 snapped_start = self._snap_time(
                     self._original_start + delta,
                     exclude_clip_ids=set(self._drag_originals),
                 )
                 snapped_delta = snapped_start - self._original_start
-                target_track = self._track_at_y(float(event.position().y()))
                 row_delta = 0
                 if target_track is not None:
                     origin_track_id = self._originals_track_id()
@@ -440,6 +494,9 @@ class TimelineCanvas(QWidget):
                         destination_track_id,
                     )
                 self.model.move_clips(moves)
+                active_clip = self.model.get_clip(self._drag_clip_id)
+                if active_clip is not None:
+                    self.selected_track_id = active_clip.track_id
             elif self._drag_mode == "trim_right":
                 snapped_end = self._snap_time(
                     self._original_start + self._original_duration + delta,
@@ -465,6 +522,7 @@ class TimelineCanvas(QWidget):
                     duration=new_duration,
                 )
         except (TimelineError, ValueError):
+            self.update()
             return
         self._drag_changed = True
         self.update()
@@ -479,6 +537,9 @@ class TimelineCanvas(QWidget):
         self._drag_changed = False
         self._drag_originals.clear()
         self._ripple_originals.clear()
+        self._drop_target_track_id = None
+        self._drop_target_valid = True
+        self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         modifiers = event.modifiers()
@@ -550,6 +611,16 @@ class TimelineCanvas(QWidget):
     def _set_selection(self, clip_ids: set[str], active_clip_id: str | None) -> None:
         valid_ids = {clip.id for clip in self.model.clips}
         normalized = set(clip_ids) & valid_ids
+        # A group is one editing unit, even when selected through a range or
+        # modifier-assisted click on only one of its members.
+        selected_group_ids = {
+            clip.group_id for clip in self.model.clips
+            if clip.id in normalized and clip.group_id is not None
+        }
+        normalized.update(
+            clip.id for clip in self.model.clips
+            if clip.group_id is not None and clip.group_id in selected_group_ids
+        )
         if active_clip_id not in normalized:
             active_clip_id = next(
                 (clip.id for clip in self.model.clips if clip.id in normalized),
@@ -575,15 +646,22 @@ class TimelineCanvas(QWidget):
         shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
         if control:
             selected = set(self.selected_clip_ids)
+            clicked_group = (
+                {
+                    item.id for item in self.model.clips
+                    if item.group_id == clip.group_id
+                }
+                if clip.group_id is not None else {clip.id}
+            )
             if clip.id in selected:
-                selected.remove(clip.id)
+                selected.difference_update(clicked_group)
                 active = next(
                     (item.id for item in reversed(self.model.clips) if item.id in selected),
                     None,
                 )
                 self._set_selection(selected, active)
             else:
-                selected.add(clip.id)
+                selected.update(clicked_group)
                 self._set_selection(selected, clip.id)
             return
         if shift and self._selection_anchor_clip_id is not None:
@@ -598,7 +676,14 @@ class TimelineCanvas(QWidget):
                 self._set_selection({item.id for item in ordered[left:right + 1]}, clip.id)
                 return
         if clip.id not in self.selected_clip_ids or len(self.selected_clip_ids) <= 1:
-            self._set_selection({clip.id}, clip.id)
+            if clip.group_id is not None:
+                group_ids = {
+                    item.id for item in self.model.clips
+                    if item.group_id == clip.group_id
+                }
+                self._set_selection(group_ids, clip.id)
+            else:
+                self._set_selection({clip.id}, clip.id)
         self._selection_anchor_clip_id = clip.id
 
     def _set_selected_clip(self, clip_id: str | None) -> None:
@@ -641,6 +726,14 @@ class TimelineEditorWidget(QWidget):
         self.add_clip_button.setProperty("primary", True)
         self.add_track_button = QPushButton("＋ トラック")
         self.split_button = QPushButton("分割")
+        self.duplicate_button = QPushButton("複製")
+        self.group_button = QPushButton("グループ化")
+        self.ungroup_button = QPushButton("グループ解除")
+        for control in (self.duplicate_button, self.group_button, self.ungroup_button):
+            control.setEnabled(False)
+        self.duplicate_button.setToolTip("選択クリップ（グループは全体）を直後に複製します")
+        self.group_button.setToolTip("複数選択したクリップを1つのグループとして扱います")
+        self.ungroup_button.setToolTip("選択したグループを解除します")
         self.delete_button = QPushButton("削除")
         self.delete_button.setProperty("variant", "danger")
         self.zoom_out_button = QPushButton("−")
@@ -727,6 +820,9 @@ class TimelineEditorWidget(QWidget):
         toolbar.addWidget(self.add_track_button)
         toolbar.addSpacing(8)
         toolbar.addWidget(self.split_button)
+        toolbar.addWidget(self.duplicate_button)
+        toolbar.addWidget(self.group_button)
+        toolbar.addWidget(self.ungroup_button)
         toolbar.addWidget(self.delete_button)
         toolbar.addSpacing(8)
         toolbar.addWidget(self.zoom_out_button)
@@ -803,11 +899,23 @@ class TimelineEditorWidget(QWidget):
         self.undo_shortcut = QShortcut(QKeySequence.StandardKey.Undo, self)
         self.redo_shortcut = QShortcut(QKeySequence.StandardKey.Redo, self)
         self.redo_alternate_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
-        for shortcut in (self.undo_shortcut, self.redo_shortcut, self.redo_alternate_shortcut):
+        self.duplicate_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
+        self.group_shortcut = QShortcut(QKeySequence("Ctrl+G"), self)
+        self.ungroup_shortcut = QShortcut(QKeySequence("Ctrl+Shift+G"), self)
+        for shortcut in (
+            self.undo_shortcut, self.redo_shortcut, self.redo_alternate_shortcut,
+            self.duplicate_shortcut, self.group_shortcut, self.ungroup_shortcut,
+        ):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.undo_shortcut.activated.connect(self.undo)
         self.redo_shortcut.activated.connect(self.redo)
         self.redo_alternate_shortcut.activated.connect(self.redo)
+        self.duplicate_shortcut.activated.connect(self.duplicate_selected)
+        self.group_shortcut.activated.connect(self.group_selected)
+        self.ungroup_shortcut.activated.connect(self.ungroup_selected)
+        self.duplicate_button.clicked.connect(self.duplicate_selected)
+        self.group_button.clicked.connect(self.group_selected)
+        self.ungroup_button.clicked.connect(self.ungroup_selected)
         self.canvas.set_frame_snap_enabled(self.frame_snap_checkbox.isChecked())
         self.ripple_edit_checkbox.toggled.connect(self.canvas.set_ripple_edit_enabled)
         self.ripple_delete_button.clicked.connect(self.ripple_delete_selected)
@@ -1022,6 +1130,9 @@ class TimelineEditorWidget(QWidget):
         clip = self.model.get_clip(clip_id) if clip_id else None
         self._sync_track_lock_button()
         if not selected or clip is None:
+            self.duplicate_button.setEnabled(False)
+            self.group_button.setEnabled(False)
+            self.ungroup_button.setEnabled(False)
             self.selection_label.setText("クリップ未選択")
             self.split_button.setEnabled(False)
             self.delete_button.setEnabled(False)
@@ -1035,6 +1146,12 @@ class TimelineEditorWidget(QWidget):
             if (track := self.model.get_track(item.track_id)) is not None
             and not track.locked
         ]
+        editable_selection = len(unlocked) == len(selected)
+        self.duplicate_button.setEnabled(editable_selection)
+        self.group_button.setEnabled(editable_selection and len(selected) >= 2)
+        self.ungroup_button.setEnabled(
+            editable_selection and any(item.group_id is not None for item in selected)
+        )
         if len(selected) > 1:
             self.selection_label.setText(f"{len(selected)}個のクリップを選択")
             self.split_button.setEnabled(False)
@@ -1244,6 +1361,63 @@ class TimelineEditorWidget(QWidget):
             f"{len(removable)}個のクリップを削除しました"
             + (f"（ロック中の{skipped}個は保持）" if skipped else "")
         )
+
+    def _selected_clip_ids(self) -> set[str]:
+        selected_ids = set(self.canvas.selected_clip_ids)
+        if not selected_ids and self.selected_clip_id:
+            selected_ids.add(self.selected_clip_id)
+        return selected_ids
+
+    def duplicate_selected(self) -> None:
+        selected_ids = self._selected_clip_ids()
+        if not selected_ids:
+            self.status_label.setText("複製するクリップを選択してください")
+            return
+        try:
+            duplicated = self.model.duplicate_clips(selected_ids)
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        if not duplicated:
+            return
+        duplicate_ids = {clip.id for clip in duplicated}
+        self.canvas._set_selection(duplicate_ids, duplicated[0].id)
+        self.refresh()
+        self.changed.emit()
+        self.status_label.setText(f"{len(duplicated)}個のクリップを複製しました")
+
+    def group_selected(self) -> None:
+        selected_ids = self._selected_clip_ids()
+        if len(selected_ids) < 2:
+            self.status_label.setText("グループ化するクリップを2つ以上選択してください")
+            return
+        try:
+            grouped = self.model.group_clips(selected_ids)
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        self.canvas._set_selection({clip.id for clip in grouped}, grouped[0].id)
+        self.refresh()
+        self.changed.emit()
+        self.status_label.setText(f"{len(grouped)}個のクリップをグループ化しました")
+
+    def ungroup_selected(self) -> None:
+        selected_ids = self._selected_clip_ids()
+        if not selected_ids:
+            self.status_label.setText("グループを選択してください")
+            return
+        try:
+            ungrouped = self.model.ungroup_clips(selected_ids)
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        if not ungrouped:
+            self.status_label.setText("選択範囲にグループはありません")
+            return
+        self.canvas._set_selection({clip.id for clip in ungrouped}, ungrouped[0].id)
+        self.refresh()
+        self.changed.emit()
+        self.status_label.setText(f"{len(ungrouped)}個のクリップのグループを解除しました")
 
     def ripple_delete_selected(self) -> None:
         selected_ids = set(self.canvas.selected_clip_ids)

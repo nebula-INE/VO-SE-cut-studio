@@ -564,7 +564,8 @@ class MainWindow(QMainWindow):
         self.timeline_panel.add_track_requested.connect(self.add_timeline_track)
 
         self._autosave_timer = QTimer(self)
-        self._autosave_timer.setInterval(30_000)
+        # Keep recovery points close to the latest edit so a crash loses less work.
+        self._autosave_timer.setInterval(10_000)
         self._autosave_timer.timeout.connect(self._autosave_project)
         self._autosave_timer.start()
 

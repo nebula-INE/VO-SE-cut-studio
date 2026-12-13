@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 
@@ -153,6 +153,8 @@ class TimelineClip:
     position_y: float | None = None
     scale: float = 1.0
     rotation_deg: float = 0.0
+    # Append-only field keeps the positional constructor signature compatible.
+    group_id: str | None = None
 
     @property
     def end(self) -> float:
@@ -191,6 +193,9 @@ class TimelineClip:
                 script_line_id=(
                     str(data["script_line_id"]) if data.get("script_line_id") is not None else None
                 ),
+                group_id=(
+                    str(data["group_id"]) if data.get("group_id") is not None else None
+                ),
                 auto_generated=data.get("auto_generated", False),
                 enabled=data.get("enabled", True),
                 volume=_number(data.get("volume", 1.0), "clip volume"),
@@ -213,6 +218,8 @@ class TimelineClip:
             raise TimelineError(f"Invalid timeline clip: {exc}") from exc
         if not clip.id or not clip.track_id or not clip.name.strip():
             raise TimelineError("Timeline clip id, track_id and name must not be empty")
+        if clip.group_id is not None and not clip.group_id.strip():
+            raise TimelineError("Timeline clip group_id must not be empty")
         if clip.kind not in CLIP_KINDS:
             raise TimelineError(f"Unsupported timeline clip kind: {clip.kind}")
         if clip.start < 0 or clip.source_in < 0:
@@ -594,6 +601,107 @@ class TimelineModel:
             moved.append(clip)
         return moved
 
+    def _expand_grouped_clip_ids(self, clip_ids) -> set[str]:
+        """Include every member of a selected group and reject stale IDs."""
+        selected_ids = {str(clip_id) for clip_id in clip_ids}
+        known_ids = {clip.id for clip in self.clips}
+        unknown_ids = selected_ids - known_ids
+        if unknown_ids:
+            raise TimelineError(f"Unknown timeline clip: {sorted(unknown_ids)[0]}")
+        selected_group_ids = {
+            clip.group_id for clip in self.clips
+            if clip.id in selected_ids and clip.group_id is not None
+        }
+        return selected_ids | {
+            clip.id for clip in self.clips
+            if clip.group_id is not None and clip.group_id in selected_group_ids
+        }
+
+    def group_clips(self, clip_ids) -> list[TimelineClip]:
+        """Persistently group selected clips; selecting one member expands its group."""
+        selected_ids = self._expand_grouped_clip_ids(clip_ids)
+        if len(selected_ids) < 2:
+            raise TimelineError("At least two clips are required to create a group")
+        selected = [clip for clip in self.clips if clip.id in selected_ids]
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+        group_id = uuid.uuid4().hex
+        for clip in selected:
+            clip.group_id = group_id
+        return selected
+
+    def ungroup_clips(self, clip_ids) -> list[TimelineClip]:
+        """Ungroup selected clips and all members of any group they touch."""
+        selected_ids = self._expand_grouped_clip_ids(clip_ids)
+        selected = [
+            clip for clip in self.clips
+            if clip.id in selected_ids and clip.group_id is not None
+        ]
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+        for clip in selected:
+            clip.group_id = None
+        return selected
+
+    def duplicate_clips(
+        self,
+        clip_ids,
+        *,
+        offset_seconds: float | None = None,
+    ) -> list[TimelineClip]:
+        """Duplicate clips atomically, preserving edits and group relationships.
+
+        By default the copy is placed immediately after the selected time span.
+        A selected member duplicates its complete group so grouping is never
+        silently broken by a normal duplicate operation.
+        """
+        selected_ids = self._expand_grouped_clip_ids(clip_ids)
+        if not selected_ids:
+            return []
+        selected = [clip for clip in self.clips if clip.id in selected_ids]
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+        span_start = min(clip.start for clip in selected)
+        span_end = max(clip.end for clip in selected)
+        offset = (
+            span_end - span_start
+            if offset_seconds is None
+            else _number(offset_seconds, "duplicate offset")
+        )
+        if offset < 0.0:
+            raise TimelineError("Duplicate offset cannot be negative")
+
+        duplicated = []
+        duplicated_groups: dict[str, str] = {}
+        for clip in selected:
+            group_id = None
+            if clip.group_id is not None:
+                group_id = duplicated_groups.setdefault(
+                    clip.group_id, uuid.uuid4().hex
+                )
+            duplicated.append(replace(
+                clip,
+                id=uuid.uuid4().hex,
+                name=f"{clip.name} コピー",
+                start=_number(clip.start + offset, "duplicate clip start"),
+                group_id=group_id,
+                auto_generated=False,
+            ))
+        self.clips.extend(duplicated)
+        return duplicated
+
     def move_clip(
         self,
         clip_id: str,
@@ -710,6 +818,7 @@ class TimelineModel:
             source_in=clip.source_in + left_duration,
             asset_id=clip.asset_id,
             script_line_id=clip.script_line_id,
+            group_id=clip.group_id,
             auto_generated=False,
             enabled=clip.enabled,
             volume=clip.volume,

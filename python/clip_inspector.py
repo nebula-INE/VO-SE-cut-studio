@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
@@ -70,7 +70,8 @@ class ClipInspectorWidget(QWidget):
         self.asset_path_label.setObjectName("mutedLabel")
         self.asset_path_label.setWordWrap(True)
         self.asset_path_label.setTextInteractionFlags(
-            self.asset_path_label.textInteractionFlags()
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
 
         self.timing_group = QGroupBox("配置・トリミング")
@@ -230,7 +231,7 @@ class ClipInspectorWidget(QWidget):
         del blockers
 
     def _on_auto_position_toggled(self, automatic: bool) -> None:
-        enabled = self._clip_id is not None and self.character_group.isVisible()
+        enabled = self._clip_id is not None and self.auto_position_checkbox.isEnabled()
         self.position_x_spinbox.setEnabled(enabled and not automatic)
         self.position_y_spinbox.setEnabled(enabled and not automatic)
 

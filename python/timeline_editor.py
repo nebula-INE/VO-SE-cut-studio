@@ -612,6 +612,16 @@ class TimelineCanvas(QWidget):
     def _set_selection(self, clip_ids: set[str], active_clip_id: str | None) -> None:
         valid_ids = {clip.id for clip in self.model.clips}
         normalized = set(clip_ids) & valid_ids
+        # A group is one editing unit, even when selected through a range or
+        # modifier-assisted click on only one of its members.
+        selected_group_ids = {
+            clip.group_id for clip in self.model.clips
+            if clip.id in normalized and clip.group_id is not None
+        }
+        normalized.update(
+            clip.id for clip in self.model.clips
+            if clip.group_id is not None and clip.group_id in selected_group_ids
+        )
         if active_clip_id not in normalized:
             active_clip_id = next(
                 (clip.id for clip in self.model.clips if clip.id in normalized),
@@ -637,15 +647,22 @@ class TimelineCanvas(QWidget):
         shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
         if control:
             selected = set(self.selected_clip_ids)
+            clicked_group = (
+                {
+                    item.id for item in self.model.clips
+                    if item.group_id == clip.group_id
+                }
+                if clip.group_id is not None else {clip.id}
+            )
             if clip.id in selected:
-                selected.remove(clip.id)
+                selected.difference_update(clicked_group)
                 active = next(
                     (item.id for item in reversed(self.model.clips) if item.id in selected),
                     None,
                 )
                 self._set_selection(selected, active)
             else:
-                selected.add(clip.id)
+                selected.update(clicked_group)
                 self._set_selection(selected, clip.id)
             return
         if shift and self._selection_anchor_clip_id is not None:

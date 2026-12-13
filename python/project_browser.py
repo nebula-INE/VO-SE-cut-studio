@@ -44,6 +44,7 @@ class ProjectBrowserWidget(QWidget):
         super().__init__()
         self.setObjectName("projectBrowserPanel")
         self._assets: list[ProjectAsset] = []
+        self._assets_by_id: dict[str, ProjectAsset] = {}
         self._asset_status: dict[str, tuple[bool, str]] = {}
         self._missing_count = 0
 
@@ -107,6 +108,7 @@ class ProjectBrowserWidget(QWidget):
                 asset.name.casefold(),
             ),
         )
+        self._assets_by_id = {asset.id: asset for asset in self._assets}
         self._asset_status.clear()
         self.asset_list.clear()
 
@@ -194,7 +196,7 @@ class ProjectBrowserWidget(QWidget):
         for index in range(self.asset_list.count()):
             item = self.asset_list.item(index)
             asset_id = item.data(Qt.ItemDataRole.UserRole)
-            asset = next((entry for entry in self._assets if entry.id == asset_id), None)
+            asset = self._assets_by_id.get(asset_id)
             if asset is None:
                 item.setHidden(True)
                 continue

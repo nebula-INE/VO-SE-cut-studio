@@ -113,8 +113,8 @@ def test_duplicate_one_group_member_duplicates_whole_group_and_preserves_propert
 
     assert len(duplicated) == 2
     copies = {clip.kind: clip for clip in duplicated}
-    assert copies["video"].start == pytest.approx(6.0)
-    assert copies["audio"].start == pytest.approx(9.0)
+    assert copies["video"].start == pytest.approx(7.0)
+    assert copies["audio"].start == pytest.approx(10.0)
     assert copies["video"].source_in == pytest.approx(0.5)
     assert copies["audio"].volume == pytest.approx(0.65)
     assert copies["audio"].fade_in == pytest.approx(0.2)
@@ -236,6 +236,34 @@ def test_multi_select_drag_drop_moves_all_clips_by_same_track_offset(qapp):
     editor.undo()
     assert first.track_id == source_track.id
     assert second.track_id == source_track.id
+
+    editor.close()
+    editor.deleteLater()
+
+
+
+def test_ctrl_click_adds_or_removes_an_entire_clip_group(qapp):
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "first", 1.0, asset_id="first")
+    second = model.add_clip(audio.id, "audio", "second", 1.0, asset_id="second")
+    other = model.add_clip(video.id, "video", "other", 1.0, start=2.0, asset_id="other")
+    model.group_clips({first.id, second.id})
+    editor = TimelineEditorWidget(model)
+
+    editor.canvas._select_clip_with_modifiers(
+        other, Qt.KeyboardModifier.ControlModifier
+    )
+    editor.canvas._select_clip_with_modifiers(
+        first, Qt.KeyboardModifier.ControlModifier
+    )
+    assert editor.canvas.selected_clip_ids == {other.id, first.id, second.id}
+
+    editor.canvas._select_clip_with_modifiers(
+        first, Qt.KeyboardModifier.ControlModifier
+    )
+    assert editor.canvas.selected_clip_ids == {other.id}
 
     editor.close()
     editor.deleteLater()

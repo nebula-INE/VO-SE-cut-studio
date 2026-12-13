@@ -46,8 +46,8 @@ def test_inspector_displays_timing_and_audio_settings(qapp):
     assert inspector.start_spinbox.value() == 1.0
     assert inspector.duration_spinbox.value() == 3.0
     assert inspector.source_in_spinbox.value() == 0.5
-    assert inspector.audio_group.isVisible()
-    assert not inspector.character_group.isVisible()
+    assert not inspector.audio_group.isHidden()
+    assert inspector.character_group.isHidden()
 
     inspector.close()
     inspector.deleteLater()

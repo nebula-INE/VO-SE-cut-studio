@@ -358,7 +358,7 @@ def probe_media_duration(
         detail = (completed.stderr or "").strip()
         raise MediaToolError(
             f"メディアの長さを取得できませんでした: {source}"
-            + (f"\\n{detail}" if detail else "")
+            + (f"\n{detail}" if detail else "")
         )
 
     try:

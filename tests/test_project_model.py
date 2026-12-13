@@ -391,3 +391,23 @@ def test_discard_autosave_removes_declined_recovery_snapshot(tmp_path):
 def test_discard_autosave_without_saved_project_is_a_noop():
     project = ProjectDocument.create("Unsaved")
     assert project.discard_autosave() is False
+
+
+
+def test_newer_autosave_from_a_different_project_is_ignored(tmp_path):
+    path = tmp_path / "replacement.auralproj"
+    current = ProjectDocument.create("Current")
+    current.save(path)
+
+    stale = ProjectDocument.create("Stale project")
+    stale.file_path = path.resolve()
+    autosave = ProjectDocument.autosave_path_for(path)
+    stale._write_atomic(autosave)
+    future = time.time() + 2
+    os.utime(autosave, (future, future))
+
+    loaded, recovered = ProjectDocument.load_with_recovery(path)
+
+    assert not recovered
+    assert loaded.name == "Current"
+    assert loaded.project_id == current.project_id

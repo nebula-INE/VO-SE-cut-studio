@@ -117,3 +117,24 @@ def test_inspector_emits_character_transform_payload(qapp):
 
     inspector.close()
     inspector.deleteLater()
+
+
+def test_inspector_emits_audio_gain_and_fade_settings(qapp):
+    clip, track = _clip("audio")
+    inspector = ClipInspectorWidget()
+    inspector.set_selection(clip, track, None, None)
+    edits = []
+    inspector.edit_requested.connect(lambda clip_id, payload: edits.append((clip_id, payload)))
+
+    inspector.volume_spinbox.setValue(65.0)
+    inspector.fade_in_spinbox.setValue(0.5)
+    inspector.fade_out_spinbox.setValue(0.75)
+    inspector.apply_audio_button.click()
+
+    assert edits == [(
+        "clip-1",
+        {"audio": {"volume": 0.65, "fade_in": 0.5, "fade_out": 0.75}},
+    )]
+
+    inspector.close()
+    inspector.deleteLater()

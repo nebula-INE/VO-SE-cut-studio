@@ -37,6 +37,11 @@ from PySide6.QtWidgets import (
 )
 
 from axral_theme import apply_axral_theme
+from workspace_layout import (
+    clear_workspace_layout as clear_saved_workspace_layout,
+    restore_workspace_layout as restore_saved_workspace_layout,
+    save_workspace_layout as save_saved_workspace_layout,
+)
 from preview import PreviewPanel
 from beat_analysis import BeatAnalysisResult, analyze_audio_file
 from audio_reactive import audio_reactive_preset_config, analyze_audio_file as analyze_audio_reactive_file
@@ -472,7 +477,8 @@ class MainWindow(QMainWindow):
         apply_axral_theme(QApplication.instance())
         self.setObjectName("axralMainWindow")
         self.setWindowTitle("Axral Cut Studio")
-        self.resize(1280, 800)
+        self.resize(1440, 900)
+        self.setMinimumSize(1024, 680)
         self.setDockNestingEnabled(True)
         self.setDockOptions(
             QMainWindow.DockOption.AnimatedDocks
@@ -564,6 +570,7 @@ class MainWindow(QMainWindow):
         self.script_dock.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable
             | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
         )
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.script_dock)
 
@@ -573,6 +580,7 @@ class MainWindow(QMainWindow):
         self.timeline_dock.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable
             | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
         )
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.timeline_dock)
 
@@ -614,6 +622,7 @@ class MainWindow(QMainWindow):
             self.preview_3d_dock.setFeatures(
                 QDockWidget.DockWidgetFeature.DockWidgetMovable
                 | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+                | QDockWidget.DockWidgetFeature.DockWidgetClosable
             )
             self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.preview_3d_dock)
             self.preview_3d_dock.hide()
@@ -628,6 +637,7 @@ class MainWindow(QMainWindow):
 
         self._build_menu()
         self._build_quick_toolbar()
+        self._restore_workspace_layout()
         self.statusBar().setSizeGripEnabled(False)
         self._refresh_window_title()
 
@@ -760,6 +770,42 @@ class MainWindow(QMainWindow):
                 action.setChecked(mode == "2d")
                 action.triggered.connect(lambda _checked=False, m=mode: self.set_view_mode(m))
                 mode_group.addAction(action)
+
+        view_menu.addSeparator()
+        reset_layout_action = view_menu.addAction("ウィンドウ配置を初期状態に戻す")
+        reset_layout_action.triggered.connect(self.reset_workspace_layout)
+
+    def _apply_default_workspace_layout(self) -> None:
+        """Restore the standard editing layout used on a first launch."""
+        if self.preview_3d_dock is not None:
+            self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.preview_3d_dock)
+            self.preview_3d_dock.hide()
+
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.script_dock)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.timeline_dock)
+        self.script_dock.show()
+        self.timeline_dock.show()
+
+        # Keep the preview dominant while leaving enough room for script controls
+        # and a practical multi-track timeline on a typical desktop display.
+        self.resizeDocks([self.script_dock], [420], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.timeline_dock], [270], Qt.Orientation.Vertical)
+
+    def _restore_workspace_layout(self) -> None:
+        """Restore the user's last dock arrangement, or initialize a sensible one."""
+        if not restore_saved_workspace_layout(self):
+            self._apply_default_workspace_layout()
+
+    def _save_workspace_layout(self) -> None:
+        save_saved_workspace_layout(self)
+
+    def reset_workspace_layout(self) -> None:
+        """Return all editor panels to the standard arrangement."""
+        clear_saved_workspace_layout()
+        self.showNormal()
+        self.resize(1440, 900)
+        self._apply_default_workspace_layout()
+        self.statusBar().showMessage("ウィンドウ配置を初期状態に戻しました", 4000)
 
     def _refresh_window_title(self) -> None:
         name = self._project.name or "Untitled"
@@ -3179,6 +3225,7 @@ class MainWindow(QMainWindow):
             self._remove_autosave_file(self._project.autosave_path)
             self._discard_pending = False
         self._autosave_timer.stop()
+        self._save_workspace_layout()
         self.timeline_audio.stop()
         self.preview_panel.cleanup()
         self.script_panel.cleanup()

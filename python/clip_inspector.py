@@ -212,8 +212,8 @@ class ClipInspectorWidget(QWidget):
             self.duration_spinbox.setValue(clip.duration)
             self.source_in_spinbox.setValue(clip.source_in)
             self.volume_spinbox.setValue(clip.volume * 100.0)
-            self.fade_in_spinbox.setMaximum(max(clip.duration, 600.0))
-            self.fade_out_spinbox.setMaximum(max(clip.duration, 600.0))
+            self.fade_in_spinbox.setMaximum(clip.duration)
+            self.fade_out_spinbox.setMaximum(clip.duration)
             self.fade_in_spinbox.setValue(clip.fade_in)
             self.fade_out_spinbox.setValue(clip.fade_out)
             automatic = clip.position_x is None or clip.position_y is None

@@ -293,6 +293,7 @@ def test_probe_media_duration_rejects_missing_or_invalid_metadata(tmp_path, monk
     for output in (
         '{"format":{"duration":"N/A"},"streams":[]}',
         '{"format":{"duration":"NaN"},"streams":[{"duration":"-1"}]}',
+        "[]",
         "not json",
     ):
         monkeypatch.setattr(

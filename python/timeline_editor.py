@@ -469,7 +469,6 @@ class TimelineCanvas(QWidget):
                     exclude_clip_ids=set(self._drag_originals),
                 )
                 snapped_delta = snapped_start - self._original_start
-                target_track = self._track_at_y(float(event.position().y()))
                 row_delta = 0
                 if target_track is not None:
                     origin_track_id = self._originals_track_id()

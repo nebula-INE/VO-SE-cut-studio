@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -316,6 +317,87 @@ def find_ffprobe_executable(
         "FFprobe実行ファイルが見つかりません。通常はFFmpegと同じ配布物に含まれます。"
         "FFPROBE_BINARY に実行ファイルのパスを設定することもできます。"
     )
+
+
+def probe_media_duration(
+    media_path: str | Path,
+    *,
+    ffprobe_path: str | Path | None = None,
+    ffmpeg_path: str | Path | None = None,
+) -> float:
+    """Return a media container duration in seconds using FFprobe JSON output.
+
+    Container duration is preferred because it covers the complete audio/video
+    asset. When it is unavailable, the longest valid stream duration is used.
+    """
+    source = Path(media_path).expanduser().resolve()
+    if not source.is_file():
+        raise MediaToolError(f"メディア素材が見つかりません: {source}")
+    executable = find_ffprobe_executable(ffprobe_path, ffmpeg_path=ffmpeg_path)
+    command = [
+        executable,
+        "-v", "error",
+        "-show_entries", "format=duration:stream=duration",
+        "-of", "json",
+        str(source),
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaToolError(f"メディアの長さの取得がタイムアウトしました: {source}") from exc
+    except OSError as exc:
+        raise MediaToolError(f"FFprobeを起動できませんでした: {exc}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or "").strip()
+        raise MediaToolError(
+            f"メディアの長さを取得できませんでした: {source}"
+            + (f"\n{detail}" if detail else "")
+        )
+
+    try:
+        payload = json.loads(completed.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise MediaToolError(f"メディアの長さ情報が不正です: {source}") from exc
+    if not isinstance(payload, dict):
+        raise MediaToolError(f"メディアの長さ情報が不正です: {source}")
+
+    candidates: list[float] = []
+
+    def add_duration(value: object) -> None:
+        try:
+            duration = float(value)
+        except (TypeError, ValueError):
+            return
+        if math.isfinite(duration) and duration >= 0.05:
+            candidates.append(duration)
+
+    format_info = payload.get("format")
+    if isinstance(format_info, dict):
+        add_duration(format_info.get("duration"))
+
+    streams = payload.get("streams", [])
+    if isinstance(streams, list):
+        for stream in streams:
+            if isinstance(stream, dict):
+                add_duration(stream.get("duration"))
+
+    if not candidates:
+        raise MediaToolError(f"有効なメディアの長さが見つかりません: {source}")
+    if isinstance(format_info, dict):
+        try:
+            container_duration = float(format_info.get("duration"))
+        except (TypeError, ValueError):
+            container_duration = math.nan
+        if math.isfinite(container_duration) and container_duration >= 0.05:
+            return container_duration
+    return max(candidates)
 
 
 def probe_video_dimensions(

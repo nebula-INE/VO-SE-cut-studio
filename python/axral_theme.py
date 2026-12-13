@@ -331,6 +331,21 @@ QWidget#scriptChatPanel {
     border: 1px solid #293b52;
     border-radius: 9px;
 }
+QWidget#projectBrowserPanel, QWidget#clipInspectorPanel {
+    background: #111b2b;
+}
+QListWidget#projectAssetList {
+    background: #0d1726;
+    border: 1px solid #293b52;
+    border-radius: 8px;
+    padding: 5px;
+}
+QLabel#inspectorTitle {
+    color: #eff7ff;
+    font-size: 12pt;
+    font-weight: 650;
+    padding: 2px 1px;
+}
 QWidget#scriptTimelineCanvas {
     background: #0d1726;
 }

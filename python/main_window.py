@@ -49,6 +49,8 @@ from runtime_paths import find_runtime_file
 from project_model import ProjectDocument, ProjectError
 from script_editor import ScriptEditorPanel, ScriptModel
 from timeline_editor import TimelineEditorWidget
+from project_browser import ProjectBrowserWidget
+from clip_inspector import ClipInspectorWidget
 from timeline_track_selection import select_timeline_asset_track
 from script_timeline_sync import sync_generated_subtitle_clips
 from timeline_model import TimelineError, TimelineModel
@@ -63,6 +65,7 @@ from media_ffmpeg import (
     MediaToolError,
     find_ffmpeg_executable,
     find_ffprobe_executable,
+    probe_media_duration,
     mux_audio_into_video,
 )
 from timeline_video_render import (
@@ -553,6 +556,7 @@ class MainWindow(QMainWindow):
         self.timeline_panel.playback_toggle_requested.connect(self.toggle_timeline_playback)
         self.timeline_panel.playback_stop_requested.connect(self.stop_timeline_playback)
         self.timeline_panel.canvas.selection_changed.connect(self._on_timeline_selection_changed)
+        self.timeline_panel.canvas.selection_changed.connect(self._update_clip_inspector)
         self.preview_panel.current_time_changed.connect(self._on_video_time_changed)
         self.preview_panel.playback_state_changed.connect(self._on_preview_playback_state_changed)
         self.preview_panel.playback_finished.connect(self._on_preview_playback_finished)
@@ -634,6 +638,38 @@ class MainWindow(QMainWindow):
                     self.mocap_bridge.bone_transform_3d_received.connect(
                         self.preview_3d_widget.set_bone_transform_3d
                     )
+
+
+        # Dockable project media browser and contextual clip inspector.
+        self.project_browser = ProjectBrowserWidget()
+        self.project_dock = QDockWidget("プロジェクト / 素材", self)
+        self.project_dock.setObjectName("projectBrowserDock")
+        self.project_dock.setWidget(self.project_browser)
+        self.project_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
+        )
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.project_dock)
+
+        self.clip_inspector = ClipInspectorWidget()
+        self.inspector_dock = QDockWidget("インスペクター", self)
+        self.inspector_dock.setObjectName("clipInspectorDock")
+        self.inspector_dock.setWidget(self.clip_inspector)
+        self.inspector_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
+        )
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.inspector_dock)
+        self.tabifyDockWidget(self.script_dock, self.inspector_dock)
+        self.script_dock.raise_()
+
+        self.project_browser.add_assets_requested.connect(self.add_project_asset)
+        self.project_browser.asset_activated.connect(self._add_project_asset_to_timeline)
+        self.clip_inspector.edit_requested.connect(self._apply_clip_inspector_edit)
+        self._refresh_project_browser()
+        self._update_clip_inspector("")
 
         self._build_menu()
         self._build_quick_toolbar()
@@ -748,6 +784,12 @@ class MainWindow(QMainWindow):
         toggle_timeline_action = self.timeline_dock.toggleViewAction()
         toggle_timeline_action.setText("タイムラインを表示")
         view_menu.addAction(toggle_timeline_action)
+        toggle_project_action = self.project_dock.toggleViewAction()
+        toggle_project_action.setText("プロジェクト / 素材を表示")
+        view_menu.addAction(toggle_project_action)
+        toggle_inspector_action = self.inspector_dock.toggleViewAction()
+        toggle_inspector_action.setText("インスペクターを表示")
+        view_menu.addAction(toggle_inspector_action)
 
         if self.preview_3d_dock is not None:
             # モード切り替えUI(基礎): 2Dキャラクター(常時表示)に加えて、
@@ -777,18 +819,26 @@ class MainWindow(QMainWindow):
 
     def _apply_default_workspace_layout(self) -> None:
         """Restore the standard editing layout used on a first launch."""
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.project_dock)
         if self.preview_3d_dock is not None:
             self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.preview_3d_dock)
+            self.tabifyDockWidget(self.project_dock, self.preview_3d_dock)
             self.preview_3d_dock.hide()
+        self.project_dock.show()
+        self.project_dock.raise_()
 
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.script_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.inspector_dock)
+        self.tabifyDockWidget(self.script_dock, self.inspector_dock)
+        self.script_dock.raise_()
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.timeline_dock)
         self.script_dock.show()
         self.timeline_dock.show()
 
-        # Keep the preview dominant while leaving enough room for script controls
-        # and a practical multi-track timeline on a typical desktop display.
-        self.resizeDocks([self.script_dock], [420], Qt.Orientation.Horizontal)
+        # A narrow media bin, a generous script/inspector group, and a
+        # persistent multi-track timeline keep the preview as the main canvas.
+        self.resizeDocks([self.project_dock], [250], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.script_dock], [400], Qt.Orientation.Horizontal)
         self.resizeDocks([self.timeline_dock], [270], Qt.Orientation.Vertical)
 
     def _restore_workspace_layout(self) -> None:
@@ -806,6 +856,94 @@ class MainWindow(QMainWindow):
         self.resize(1440, 900)
         self._apply_default_workspace_layout()
         self.statusBar().showMessage("ウィンドウ配置を初期状態に戻しました", 4000)
+
+    def _refresh_project_browser(self, selected_asset_id: str | None = None) -> None:
+        """Refresh the project bin after assets are added, removed, or replaced."""
+        self.project_browser.set_assets(
+            self._project.assets,
+            path_resolver=self._project.resolve_asset,
+            selected_asset_id=selected_asset_id,
+        )
+
+    def _update_clip_inspector(self, clip_id: str) -> None:
+        """Synchronize the inspector with the active timeline selection."""
+        selected_ids = self.timeline_panel.canvas.selected_clip_ids
+        if len(selected_ids) > 1:
+            self.clip_inspector.set_selection(
+                None, None, None, None, selection_count=len(selected_ids)
+            )
+            return
+
+        active_id = clip_id or self.timeline_panel.selected_clip_id
+        clip = self.timeline_panel.model.get_clip(active_id or "")
+        if clip is None:
+            self.clip_inspector.set_selection(None, None, None, None, selection_count=0)
+            return
+
+        track = self.timeline_panel.model.get_track(clip.track_id)
+        asset = self._project.get_asset(clip.asset_id) if clip.asset_id else None
+        asset_path = None
+        if asset is not None:
+            try:
+                asset_path = str(self._project.resolve_asset(asset))
+            except (OSError, ProjectError, ValueError) as exc:
+                asset_path = f"{asset.path} ({exc})"
+        self.clip_inspector.set_selection(
+            clip, track, asset, asset_path, selection_count=1
+        )
+
+    def _apply_clip_inspector_edit(self, clip_id: str, changes: dict) -> None:
+        """Apply inspector edits through the timeline model and its undo history."""
+        clip = self.timeline_panel.model.get_clip(clip_id)
+        if clip is None:
+            self.statusBar().showMessage("選択したクリップが見つかりません", 5000)
+            self._update_clip_inspector("")
+            return
+        track = self.timeline_panel.model.get_track(clip.track_id)
+        if track is None or track.locked:
+            self.statusBar().showMessage("ロック中のトラックは編集できません", 5000)
+            self._update_clip_inspector(clip_id)
+            return
+
+        try:
+            timing = changes.get("timing")
+            if isinstance(timing, dict):
+                self.timeline_panel.model.move_clip(
+                    clip_id,
+                    float(timing["start"]),
+                    snap_seconds=None,
+                )
+                self.timeline_panel.model.trim_clip(
+                    clip_id,
+                    source_in=float(timing["source_in"]),
+                    duration=float(timing["duration"]),
+                )
+
+            audio = changes.get("audio")
+            if isinstance(audio, dict):
+                self.timeline_panel.model.set_audio_properties(
+                    clip_id,
+                    volume=float(audio["volume"]),
+                    fade_in=float(audio["fade_in"]),
+                    fade_out=float(audio["fade_out"]),
+                )
+
+            character = changes.get("character")
+            if isinstance(character, dict):
+                self.timeline_panel.model.set_character_transform(
+                    clip_id,
+                    position_x=character.get("position_x"),
+                    position_y=character.get("position_y"),
+                    scale=float(character["scale"]),
+                    rotation_deg=float(character["rotation_deg"]),
+                )
+        except (KeyError, TypeError, ValueError, TimelineError) as exc:
+            self.statusBar().showMessage(f"クリップ設定を適用できません: {exc}", 7000)
+            self._update_clip_inspector(clip_id)
+            return
+
+        self.timeline_panel.commit_external_edit()
+        self._update_clip_inspector(clip_id)
 
     def _refresh_window_title(self) -> None:
         name = self._project.name or "Untitled"
@@ -911,6 +1049,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(
                     f"生成音声をプロジェクトに保存しました ({len(completed)}行)", 6000
                 )
+                self._refresh_project_browser()
         return changed or bool(completed)
 
     def _sync_generated_voice_timeline(self) -> bool:
@@ -1164,6 +1303,8 @@ class MainWindow(QMainWindow):
         self._project = ProjectDocument.create()
         self._project.script = self.script_panel.model.to_dict()
         self._project.timeline = self.timeline_panel.model.to_dict()
+        self._refresh_project_browser()
+        self._update_clip_inspector("")
         if self._discard_pending:
             self._remove_autosave_file(previous_autosave)
         self._discard_pending = False
@@ -1218,6 +1359,8 @@ class MainWindow(QMainWindow):
         self.timeline_panel.set_model(timeline_model)
         self.timeline_audio.prune_removed_clips()
         self._project = project
+        self._refresh_project_browser()
+        self._update_clip_inspector("")
         self._reset_timeline_lipsync_cache()
         self.timeline_panel.set_beat_grid_config(project.settings.get("beat_grid"))
         self._project_dirty = recovered
@@ -2901,15 +3044,30 @@ class MainWindow(QMainWindow):
                 duration = float(self.preview_panel.decoder.duration_seconds)
                 if duration >= 0.05:
                     return duration
+            try:
+                duration = probe_media_duration(self._project.resolve_asset(asset))
+                if duration >= 0.05:
+                    return duration
+            except (OSError, MediaToolError, ProjectError, ValueError):
+                pass
             return 5.0
         if asset.kind == "audio":
+            path = None
             try:
                 path = self._project.resolve_asset(asset)
                 with wave.open(str(path), "rb") as audio:
                     duration = audio.getnframes() / float(audio.getframerate())
                 if duration >= 0.05:
                     return duration
-            except (OSError, wave.Error, ProjectError, ZeroDivisionError):
+            except (EOFError, OSError, wave.Error, ProjectError, ZeroDivisionError):
+                pass
+            try:
+                if path is None:
+                    path = self._project.resolve_asset(asset)
+                duration = probe_media_duration(path)
+                if duration >= 0.05:
+                    return duration
+            except (OSError, MediaToolError, ProjectError, ValueError):
                 pass
             return 5.0
         return 5.0
@@ -2920,6 +3078,73 @@ class MainWindow(QMainWindow):
             self.timeline_panel.model,
             tracks,
             clip_kind,
+        )
+
+    def _add_project_asset_to_timeline(self, asset_id: str) -> None:
+        """Place the selected project asset on the appropriate unlocked track."""
+        asset = self._project.get_asset(asset_id)
+        if asset is None:
+            self.statusBar().showMessage("選択した素材が見つかりません", 5000)
+            self._refresh_project_browser()
+            return
+        try:
+            asset_path = self._project.resolve_asset(asset)
+            if not asset_path.exists():
+                self.statusBar().showMessage(
+                    f"素材ファイルが見つかりません: {asset_path}", 7000
+                )
+                return
+        except (OSError, ProjectError, ValueError) as exc:
+            self.statusBar().showMessage(f"素材を開けません: {exc}", 7000)
+            return
+
+        mapping = {
+            "video": ("video", "video", "Video"),
+            "audio": ("audio", "audio", "Audio"),
+            "image": ("image", "overlay", "Overlay"),
+            "character": ("character", "overlay", "Overlay"),
+            "motion": ("motion", "motion", "Motion"),
+            "other": ("other", "other", "Other"),
+        }
+        clip_kind, track_kind, track_prefix = mapping.get(
+            asset.kind, ("other", "other", "Other")
+        )
+        tracks = [
+            track for track in self.timeline_panel.model.tracks
+            if track.kind == track_kind and not track.locked
+        ]
+        if tracks:
+            target_track = tracks[0]
+        else:
+            suffix = 1 + sum(
+                1 for track in self.timeline_panel.model.tracks
+                if track.kind == track_kind
+            )
+            try:
+                target_track = self.timeline_panel.model.add_track(
+                    f"{track_prefix} {suffix}", track_kind
+                )
+            except TimelineError as exc:
+                self.statusBar().showMessage(f"トラックを作成できません: {exc}", 6000)
+                return
+
+        try:
+            duration = self._asset_default_duration(asset)
+            self.timeline_panel.add_clip(
+                target_track.id,
+                clip_kind,
+                asset.name,
+                duration,
+                start=self.timeline_panel.playhead_seconds,
+                asset_id=asset.id,
+            )
+        except (OSError, ProjectError, TimelineError, ValueError) as exc:
+            QMessageBox.warning(self, "クリップ追加エラー", str(exc))
+            return
+
+        self.project_browser.select_asset(asset.id)
+        self.statusBar().showMessage(
+            f"タイムラインに配置しました: {asset.name}", 5000
         )
 
     def add_timeline_clip_from_assets(self) -> None:
@@ -3070,6 +3295,7 @@ class MainWindow(QMainWindow):
             return None
         if len(self._project.assets) != before:
             self._mark_project_dirty()
+            self._refresh_project_browser(selected_asset_id=asset.id)
         return asset
 
     def add_project_asset(self) -> None:
@@ -3111,6 +3337,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "素材追加エラー", str(exc))
             return
         self._mark_project_dirty()
+        self._refresh_project_browser(selected_asset_id=asset.id)
         self.statusBar().showMessage(f"素材を追加しました: {asset.name}", 5000)
 
     def show_project_assets(self) -> None:
@@ -3163,6 +3390,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "素材参照の削除エラー", str(exc))
             return
         self._mark_project_dirty()
+        self._refresh_project_browser()
         self.statusBar().showMessage(f"素材参照を削除しました: {asset.name}", 5000)
 
     def _autosave_project(self) -> None:

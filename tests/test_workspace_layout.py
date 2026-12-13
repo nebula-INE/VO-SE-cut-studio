@@ -49,7 +49,7 @@ def test_restore_workspace_returns_false_without_saved_layout(qapp, tmp_path):
 
 def test_workspace_round_trip_restores_dock_placement(qapp, tmp_path):
     settings = _settings(tmp_path)
-    source, source_dock = _window_with_dock(Qt.DockWidgetArea.LeftDockWidgetArea)
+    source, _source_dock = _window_with_dock(Qt.DockWidgetArea.LeftDockWidgetArea)
     source.resize(1200, 800)
     source.show()
     qapp.processEvents()

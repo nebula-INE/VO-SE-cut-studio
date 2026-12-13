@@ -214,6 +214,11 @@ class ProjectDocument:
             # A truncated autosave must not make the last manually saved project
             # impossible to open.
             return document, False
+        # A stale recovery file from a different project can remain if a user
+        # replaces the main file outside the application. Never offer it as a
+        # recovery candidate even when its filesystem timestamp is newer.
+        if recovered.project_id != document.project_id:
+            return document, False
         recovered.file_path = source
         return recovered, True
 
@@ -376,6 +381,20 @@ class ProjectDocument:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temp_name, destination)
+            # Persist the directory entry as well as the file contents where
+            # the platform supports directory fsync. Windows may reject this;
+            # the atomically replaced file remains valid in that case.
+            try:
+                directory_fd = os.open(
+                    destination.parent,
+                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+                )
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
         except OSError as exc:
             if temp_name:
                 try:

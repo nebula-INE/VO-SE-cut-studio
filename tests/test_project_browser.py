@@ -106,3 +106,27 @@ def test_browser_activation_emits_selected_asset_id(qapp):
 
     browser.close()
     browser.deleteLater()
+
+
+def test_browser_filter_clears_selection_when_selected_asset_is_hidden(qapp):
+    browser = ProjectBrowserWidget()
+    browser.set_assets([
+        _asset("video-1", "scene.mp4", "video"),
+        _asset("audio-1", "voice.wav", "audio"),
+    ])
+    browser.asset_list.setCurrentItem(
+        next(
+            browser.asset_list.item(index)
+            for index in range(browser.asset_list.count())
+            if browser.asset_list.item(index).data(Qt.ItemDataRole.UserRole) == "video-1"
+        )
+    )
+    assert browser.place_button.isEnabled()
+
+    browser.search_edit.setText("voice")
+
+    assert browser.selected_asset_id() is None
+    assert not browser.place_button.isEnabled()
+
+    browser.close()
+    browser.deleteLater()

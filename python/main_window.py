@@ -65,6 +65,7 @@ from media_ffmpeg import (
     MediaToolError,
     find_ffmpeg_executable,
     find_ffprobe_executable,
+    probe_media_duration,
     mux_audio_into_video,
 )
 from timeline_video_render import (
@@ -3043,8 +3044,15 @@ class MainWindow(QMainWindow):
                 duration = float(self.preview_panel.decoder.duration_seconds)
                 if duration >= 0.05:
                     return duration
+            try:
+                duration = probe_media_duration(self._project.resolve_asset(asset))
+                if duration >= 0.05:
+                    return duration
+            except (OSError, MediaToolError, ProjectError, ValueError):
+                pass
             return 5.0
         if asset.kind == "audio":
+            path = None
             try:
                 path = self._project.resolve_asset(asset)
                 with wave.open(str(path), "rb") as audio:
@@ -3052,6 +3060,14 @@ class MainWindow(QMainWindow):
                 if duration >= 0.05:
                     return duration
             except (OSError, wave.Error, ProjectError, ZeroDivisionError):
+                pass
+            try:
+                if path is None:
+                    path = self._project.resolve_asset(asset)
+                duration = probe_media_duration(path)
+                if duration >= 0.05:
+                    return duration
+            except (OSError, MediaToolError, ProjectError, ValueError):
                 pass
             return 5.0
         return 5.0

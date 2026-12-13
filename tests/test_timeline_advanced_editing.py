@@ -153,14 +153,16 @@ def test_editor_duplicate_group_and_ungroup_are_undoable(qapp):
     editor.canvas._set_selection({first.id, second.id}, first.id)
 
     editor.group_selected()
-    original_group = first.group_id
+    original_group = model.get_clip(first.id).group_id
     assert original_group is not None
     editor.undo()
-    assert first.group_id is None and second.group_id is None
+    assert model.get_clip(first.id).group_id is None
+    assert model.get_clip(second.id).group_id is None
     editor.redo()
-    assert first.group_id == second.group_id == original_group
+    assert model.get_clip(first.id).group_id == model.get_clip(second.id).group_id == original_group
 
-    editor.canvas._select_clip_with_modifiers(first, Qt.KeyboardModifier.NoModifier)
+    current_first = model.get_clip(first.id)
+    editor.canvas._select_clip_with_modifiers(current_first, Qt.KeyboardModifier.NoModifier)
     editor.duplicate_selected()
     copies = [clip for clip in model.clips if clip.id not in {first.id, second.id}]
     assert len(copies) == 2
@@ -169,11 +171,13 @@ def test_editor_duplicate_group_and_ungroup_are_undoable(qapp):
     editor.undo()
     assert len(model.clips) == 2
 
-    editor.canvas._select_clip_with_modifiers(first, Qt.KeyboardModifier.NoModifier)
+    current_first = model.get_clip(first.id)
+    editor.canvas._select_clip_with_modifiers(current_first, Qt.KeyboardModifier.NoModifier)
     editor.ungroup_selected()
-    assert first.group_id is None and second.group_id is None
+    assert model.get_clip(first.id).group_id is None
+    assert model.get_clip(second.id).group_id is None
     editor.undo()
-    assert first.group_id == second.group_id == original_group
+    assert model.get_clip(first.id).group_id == model.get_clip(second.id).group_id == original_group
 
     editor.close()
     editor.deleteLater()

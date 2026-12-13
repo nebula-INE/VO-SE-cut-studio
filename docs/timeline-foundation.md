@@ -27,3 +27,10 @@ Voice WAV clips are analyzed in a background worker. During timeline playback an
 The preview respects voice clip source-in offsets, clip boundaries, gain and fades, and muted audio tracks. The result drives both the built-in 2D character preview and the VRM expression channel. Existing script-preview lip-sync state is kept separate.
 
 MP4 export retains its existing offline frame-based lip-sync path. Preview analysis is cached by source path, size, modification time, and timeline frame rate.
+
+
+## Slip editing
+
+- Hold Alt and drag inside a selected clip to change its source in-point without moving the clip on the timeline or changing its duration.
+- When a grouped or multi-selected set is slipped, every selected clip receives the same source-time offset. The whole operation is validated before any clip changes.
+- Source in-points are clamped at zero; locked tracks cannot be slipped. Undo/redo restores the previous source offsets.

@@ -750,6 +750,36 @@ class TimelineModel:
         clip.fade_out = min(clip.fade_out, new_duration)
         return clip
 
+    def slip_clips(self, source_ins: dict[str, float]) -> list[TimelineClip]:
+        """Atomically adjust source in-points without moving or resizing clips.
+
+        A slip edit changes which part of the source media is visible while
+        preserving each clip's timeline start and duration.
+        """
+        if not isinstance(source_ins, dict) or not source_ins:
+            return []
+        validated: dict[str, tuple[TimelineClip, float]] = {}
+        for clip_id, source_in in source_ins.items():
+            clip = self.get_clip(clip_id)
+            if clip is None:
+                raise TimelineError(f"Unknown timeline clip: {clip_id}")
+            new_source_in = _number(source_in, "clip source_in")
+            if new_source_in < 0.0:
+                raise TimelineError("Clip source_in cannot be negative")
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+            validated[clip_id] = (clip, new_source_in)
+
+        slipped: list[TimelineClip] = []
+        for clip, new_source_in in validated.values():
+            clip.source_in = new_source_in
+            clip.auto_generated = False
+            slipped.append(clip)
+        return slipped
+
     def set_audio_properties(
         self,
         clip_id: str,

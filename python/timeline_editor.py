@@ -427,7 +427,10 @@ class TimelineCanvas(QWidget):
                 "fade_out": selected.fade_out,
                 "track_id": selected.track_id,
             }
-        if x - rect.left() <= self.HANDLE_WIDTH:
+        if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+            # Alt-drag is a slip edit: preserve timeline placement and duration.
+            self._drag_mode = "slip"
+        elif x - rect.left() <= self.HANDLE_WIDTH:
             self._drag_mode = "trim_left"
         elif rect.right() - x <= self.HANDLE_WIDTH:
             self._drag_mode = "trim_right"
@@ -457,7 +460,20 @@ class TimelineCanvas(QWidget):
             float(event.position().x()) - self._drag_origin_x
         ) / self.pixels_per_second
         try:
-            if self._drag_mode == "move":
+            if self._drag_mode == "slip":
+                # Apply one shared source-time offset to the current selection.
+                # Clamp at zero so the gesture never creates a negative source in-point.
+                source_in_values = [
+                    float(original["source_in"])
+                    for original in self._drag_originals.values()
+                ]
+                minimum_delta = -min(source_in_values, default=0.0)
+                slip_delta = max(delta, minimum_delta)
+                self.model.slip_clips({
+                    selected_id: float(original["source_in"]) + slip_delta
+                    for selected_id, original in self._drag_originals.items()
+                })
+            elif self._drag_mode == "move":
                 target_track = self._track_at_y(float(event.position().y()))
                 self._drop_target_track_id = target_track.id if target_track is not None else None
                 self._drop_target_valid = self._can_drop_on_track(target_track)

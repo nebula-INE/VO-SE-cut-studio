@@ -8,7 +8,6 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from clip_inspector import ClipInspectorWidget
-from project_model import ProjectAsset
 from timeline_model import TimelineClip, TimelineTrack
 
 

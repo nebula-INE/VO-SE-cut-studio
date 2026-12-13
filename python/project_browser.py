@@ -210,6 +210,10 @@ class ProjectBrowserWidget(QWidget):
             if not item.isHidden():
                 visible += 1
 
+        current = self.asset_list.currentItem()
+        if current is not None and current.isHidden():
+            self.asset_list.setCurrentRow(-1)
+
         if self._assets and visible == 0:
             self.status_label.setText("条件に一致する素材はありません")
         elif self._assets:

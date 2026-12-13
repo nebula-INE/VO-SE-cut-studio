@@ -856,11 +856,12 @@ class MainWindow(QMainWindow):
         self._apply_default_workspace_layout()
         self.statusBar().showMessage("ウィンドウ配置を初期状態に戻しました", 4000)
 
-    def _refresh_project_browser(self) -> None:
+    def _refresh_project_browser(self, selected_asset_id: str | None = None) -> None:
         """Refresh the project bin after assets are added, removed, or replaced."""
         self.project_browser.set_assets(
             self._project.assets,
             path_resolver=self._project.resolve_asset,
+            selected_asset_id=selected_asset_id,
         )
 
     def _update_clip_inspector(self, clip_id: str) -> None:
@@ -1302,6 +1303,7 @@ class MainWindow(QMainWindow):
         self._project.script = self.script_panel.model.to_dict()
         self._project.timeline = self.timeline_panel.model.to_dict()
         self._refresh_project_browser()
+        self._update_clip_inspector("")
         if self._discard_pending:
             self._remove_autosave_file(previous_autosave)
         self._discard_pending = False
@@ -1357,6 +1359,7 @@ class MainWindow(QMainWindow):
         self.timeline_audio.prune_removed_clips()
         self._project = project
         self._refresh_project_browser()
+        self._update_clip_inspector("")
         self._reset_timeline_lipsync_cache()
         self.timeline_panel.set_beat_grid_config(project.settings.get("beat_grid"))
         self._project_dirty = recovered
@@ -3068,6 +3071,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("選択した素材が見つかりません", 5000)
             self._refresh_project_browser()
             return
+        try:
+            asset_path = self._project.resolve_asset(asset)
+            if not asset_path.exists():
+                self.statusBar().showMessage(
+                    f"素材ファイルが見つかりません: {asset_path}", 7000
+                )
+                return
+        except (OSError, ProjectError, ValueError) as exc:
+            self.statusBar().showMessage(f"素材を開けません: {exc}", 7000)
+            return
 
         mapping = {
             "video": ("video", "video", "Video"),
@@ -3266,7 +3279,7 @@ class MainWindow(QMainWindow):
             return None
         if len(self._project.assets) != before:
             self._mark_project_dirty()
-            self._refresh_project_browser()
+            self._refresh_project_browser(selected_asset_id=asset.id)
         return asset
 
     def add_project_asset(self) -> None:
@@ -3308,7 +3321,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "素材追加エラー", str(exc))
             return
         self._mark_project_dirty()
-        self._refresh_project_browser()
+        self._refresh_project_browser(selected_asset_id=asset.id)
         self.statusBar().showMessage(f"素材を追加しました: {asset.name}", 5000)
 
     def show_project_assets(self) -> None:

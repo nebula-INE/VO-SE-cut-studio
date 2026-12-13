@@ -2,14 +2,23 @@
 
 ## Timeline editing foundation
 
-- Clip moves and trims snap to the project frame rate by default.
-- Beat-grid snapping takes priority when enabled.
-- Nearby playhead and visible clip edges act as magnetic alignment targets.
-- Ctrl/Cmd-click toggles multi-selection; Shift-click selects a range on the same track.
-- Selected clips move together horizontally and can be deleted together. Locked clips are preserved.
-- Track rows can be selected from their headers and locked/unlocked from the timeline toolbar.
+- Clip moves and trims snap to the project frame rate by default. Beat-grid snapping takes priority when enabled, followed by magnetic alignment to nearby playhead and clip edges.
+- Ctrl/Cmd-click toggles multi-selection; Shift-click selects a range on the same track. Ctrl/Cmd+A selects all clips.
+- Selected clips move together horizontally and vertically. Dragging to a different track applies the same row offset to the full selection. The target row is highlighted green when every destination is valid and red when a locked or incompatible track blocks the drop.
+- A group is a persistent editing unit stored with its clips. Clicking any member selects the whole group; Ctrl/Cmd-click adds or removes the whole group. Group members can span compatible tracks and move together.
+- Use 複製 or Ctrl+D to duplicate the selection. Selecting one member duplicates its complete group, preserving source in-points, gain, fades, and character transforms.
+- Use グループ化 or Ctrl+G to group at least two clips. Use グループ解除 or Ctrl+Shift+G to ungroup the selected group.
+- Track rows can be selected from their headers and locked/unlocked from the timeline toolbar. Locked clips are preserved by multi-delete and cannot be moved, duplicated, grouped, or ungrouped.
 - Ripple delete closes selected time ranges on each affected track. The ripple-edit toggle also shifts following clips when a clip's right edge is trimmed.
-- Undo/redo is available from the timeline toolbar and standard keyboard shortcuts. Timeline snapshots include clip positions and track lock state.
+- Undo/redo is available from the timeline toolbar and standard keyboard shortcuts. Timeline snapshots include clip properties, group membership, and track lock state.
+
+## Preview and timeline synchronization
+
+The preview and timeline transport share one time mapping. Scrubbing the timeline seeks the matching source-media position for the active clip; preview playback timestamps move the timeline playhead, audio clock, and lip-sync state together. Selecting a video clip loads its source and seeks to its source-in point.
+
+## Autosave and recovery
+
+Dirty saved projects are checkpointed every 10 seconds to an atomic .autosave file. The file and its containing directory are flushed where the platform supports it. On reopening, a newer recovery file is offered only when it belongs to the same project ID; a stale autosave from another project is ignored. Manual saves remove the recovery snapshot after the project file is safely replaced.
 
 ## Automatic lip-sync preview
 

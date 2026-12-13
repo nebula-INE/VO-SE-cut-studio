@@ -1157,6 +1157,12 @@ class TimelineEditorWidget(QWidget):
         self._on_selection_changed(self.selected_clip_id or "")
         self.changed.emit()
 
+    def commit_external_edit(self) -> None:
+        """Record and refresh a model edit made by a docked property editor."""
+        self._capture_history()
+        self.refresh()
+        self.changed.emit()
+
     def _zoom(self, delta: int) -> None:
         self.canvas.pixels_per_second = min(180, max(30, self.canvas.pixels_per_second + delta))
         self.canvas.refresh()

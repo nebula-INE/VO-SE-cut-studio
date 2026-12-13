@@ -365,6 +365,8 @@ def probe_media_duration(
         payload = json.loads(completed.stdout or "{}")
     except json.JSONDecodeError as exc:
         raise MediaToolError(f"メディアの長さ情報が不正です: {source}") from exc
+    if not isinstance(payload, dict):
+        raise MediaToolError(f"メディアの長さ情報が不正です: {source}")
 
     candidates: list[float] = []
 

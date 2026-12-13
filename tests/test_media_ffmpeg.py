@@ -13,6 +13,7 @@ from media_ffmpeg import (
     decode_audio_clip_to_f32le,
     find_ffmpeg_executable,
     mux_audio_into_video,
+    probe_media_duration,
 )
 
 
@@ -225,3 +226,101 @@ def test_probe_video_dimensions_rejects_invalid_metadata(tmp_path, monkeypatch):
 
     with pytest.raises(MediaToolError, match="解像度"):
         media_ffmpeg.probe_video_dimensions(source)
+
+
+def test_probe_media_duration_prefers_container_duration(tmp_path, monkeypatch):
+    ffprobe = tmp_path / "ffprobe"
+    ffprobe.write_bytes(b"fake")
+    source = tmp_path / "scene.mp4"
+    source.write_bytes(b"media")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout='{"format":{"duration":"12.75"},"streams":[{"duration":"10.0"}]}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(media_ffmpeg.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        media_ffmpeg,
+        "find_ffprobe_executable",
+        lambda _path=None, ffmpeg_path=None: str(ffprobe),
+    )
+
+    assert probe_media_duration(source) == 12.75
+    assert captured["command"][captured["command"].index("-show_entries") + 1] == (
+        "format=duration:stream=duration"
+    )
+    assert captured["kwargs"]["timeout"] == 15
+
+
+def test_probe_media_duration_falls_back_to_longest_stream(tmp_path, monkeypatch):
+    source = tmp_path / "audio.m4a"
+    source.write_bytes(b"media")
+    monkeypatch.setattr(
+        media_ffmpeg,
+        "find_ffprobe_executable",
+        lambda _path=None, ffmpeg_path=None: "ffprobe",
+    )
+    monkeypatch.setattr(
+        media_ffmpeg.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command,
+            0,
+            stdout='{"format":{"duration":"N/A"},"streams":[{"duration":"4.2"},{"duration":"7.5"},{"duration":"N/A"}]}',
+            stderr="",
+        ),
+    )
+
+    assert probe_media_duration(source) == 7.5
+
+
+def test_probe_media_duration_rejects_missing_or_invalid_metadata(tmp_path, monkeypatch):
+    source = tmp_path / "broken.webm"
+    source.write_bytes(b"media")
+    monkeypatch.setattr(
+        media_ffmpeg,
+        "find_ffprobe_executable",
+        lambda _path=None, ffmpeg_path=None: "ffprobe",
+    )
+
+    for output in (
+        '{"format":{"duration":"N/A"},"streams":[]}',
+        '{"format":{"duration":"NaN"},"streams":[{"duration":"-1"}]}',
+        "not json",
+    ):
+        monkeypatch.setattr(
+            media_ffmpeg.subprocess,
+            "run",
+            lambda command, **kwargs: subprocess.CompletedProcess(
+                command, 0, stdout=output, stderr=""
+            ),
+        )
+        with pytest.raises(MediaToolError, match="長さ"):
+            probe_media_duration(source)
+
+
+def test_probe_media_duration_reports_ffprobe_errors(tmp_path, monkeypatch):
+    source = tmp_path / "bad.mp3"
+    source.write_bytes(b"media")
+    monkeypatch.setattr(
+        media_ffmpeg,
+        "find_ffprobe_executable",
+        lambda _path=None, ffmpeg_path=None: "ffprobe",
+    )
+    monkeypatch.setattr(
+        media_ffmpeg.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 1, stdout="", stderr="invalid data",
+        ),
+    )
+
+    with pytest.raises(MediaToolError, match="invalid data"):
+        probe_media_duration(source)

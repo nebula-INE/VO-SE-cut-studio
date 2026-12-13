@@ -505,3 +505,26 @@ def test_replacing_timeline_model_clears_snapshot_memory_accounting(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+
+def test_external_inspector_edits_are_recorded_in_timeline_undo_history(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    clip = model.add_clip(track.id, "video", "scene.mp4", 3.0, asset_id="scene")
+    editor = TimelineEditorWidget(model)
+
+    model.move_clip(clip.id, 4.0, snap_seconds=None)
+    editor.commit_external_edit()
+
+    assert clip.start == 4.0
+    assert editor.undo_button.isEnabled()
+
+    editor.undo()
+    assert model.get_clip(clip.id).start == 0.0
+
+    editor.redo()
+    assert model.get_clip(clip.id).start == 4.0
+
+    editor.close()
+    editor.deleteLater()

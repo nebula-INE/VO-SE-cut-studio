@@ -389,7 +389,7 @@ def probe_media_duration(
                 add_duration(stream.get("duration"))
 
     if not candidates:
-        raise MediaToolError(f"有効なメディア長が見つかりません: {source}")
+        raise MediaToolError(f"有効なメディアの長さが見つかりません: {source}")
     if isinstance(format_info, dict):
         try:
             container_duration = float(format_info.get("duration"))

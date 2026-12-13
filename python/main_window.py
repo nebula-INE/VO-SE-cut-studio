@@ -3114,7 +3114,7 @@ class MainWindow(QMainWindow):
 
         try:
             duration = self._asset_default_duration(asset)
-            clip = self.timeline_panel.add_clip(
+            self.timeline_panel.add_clip(
                 target_track.id,
                 clip_kind,
                 asset.name,

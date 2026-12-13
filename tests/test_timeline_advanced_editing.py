@@ -24,13 +24,16 @@ def qapp():
     app.processEvents()
 
 
-def _mouse_event(event_type, x: float, y: float, button, buttons) -> QMouseEvent:
+def _mouse_event(
+    event_type, x: float, y: float, button, buttons,
+    modifiers=Qt.KeyboardModifier.NoModifier,
+) -> QMouseEvent:
     return QMouseEvent(
         event_type,
         QPointF(x, y),
         button,
         buttons,
-        Qt.KeyboardModifier.NoModifier,
+        modifiers,
     )
 
 
@@ -284,3 +287,80 @@ def test_ctrl_click_adds_or_removes_an_entire_clip_group(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+
+def test_slip_edit_changes_source_in_without_moving_or_resizing_and_is_undoable(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(
+        video.id, "video", "scene", 4.0, start=2.0, source_in=1.0,
+        asset_id="scene",
+    )
+    second = model.add_clip(
+        audio.id, "audio", "music", 3.0, start=7.0, source_in=0.5,
+        asset_id="music",
+    )
+    model.group_clips({first.id, second.id})
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 700)
+
+    rect = editor.canvas._clip_rect(first)
+    assert rect is not None
+    x, y = rect.center().x(), rect.center().y()
+    modifiers = Qt.KeyboardModifier.AltModifier
+    editor.canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress, x, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, modifiers,
+    ))
+    editor.canvas.mouseMoveEvent(_mouse_event(
+        QEvent.Type.MouseMove, x + 72.0, y,
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, modifiers,
+    ))
+    editor.canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease, x + 72.0, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, modifiers,
+    ))
+
+    assert first.source_in == pytest.approx(2.0)
+    assert second.source_in == pytest.approx(1.5)
+    assert first.start == pytest.approx(2.0)
+    assert first.duration == pytest.approx(4.0)
+    assert second.start == pytest.approx(7.0)
+    assert second.duration == pytest.approx(3.0)
+
+    editor.undo()
+    assert model.get_clip(first.id).source_in == pytest.approx(1.0)
+    assert model.get_clip(second.id).source_in == pytest.approx(0.5)
+    editor.close()
+    editor.deleteLater()
+
+
+def test_slip_edit_clamps_all_selected_sources_at_zero_and_rejects_locked_tracks():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(
+        video.id, "video", "first", 2.0, source_in=0.25, asset_id="first"
+    )
+    second = model.add_clip(
+        audio.id, "audio", "second", 2.0, source_in=1.0, asset_id="second"
+    )
+
+    slipped = model.slip_clips({
+        first.id: 0.0,
+        second.id: 0.75,
+    })
+    assert slipped == [first, second]
+    assert first.source_in == pytest.approx(0.0)
+    assert second.source_in == pytest.approx(0.75)
+
+    audio.locked = True
+    with pytest.raises(TimelineError, match="Track is locked"):
+        model.slip_clips({
+            first.id: 0.5,
+            second.id: 1.25,
+        })
+    assert first.source_in == pytest.approx(0.0)
+    assert second.source_in == pytest.approx(0.75)

@@ -142,7 +142,6 @@ class TimelineClip:
     source_in: float = 0.0
     asset_id: str | None = None
     script_line_id: str | None = None
-    group_id: str | None = None
     auto_generated: bool = False
     enabled: bool = True
     # Qt QAudioOutput uses a normalized linear gain in the [0, 1] range.
@@ -154,6 +153,8 @@ class TimelineClip:
     position_y: float | None = None
     scale: float = 1.0
     rotation_deg: float = 0.0
+    # Append-only field keeps the positional constructor signature compatible.
+    group_id: str | None = None
 
     @property
     def end(self) -> float:

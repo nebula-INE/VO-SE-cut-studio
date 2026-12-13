@@ -251,8 +251,8 @@ def test_multi_select_drag_drop_moves_all_clips_by_same_track_offset(qapp):
     assert second.track_id == destination_track.id
     assert second.start - first.start == pytest.approx(2.0)
     editor.undo()
-    assert first.track_id == source_track.id
-    assert second.track_id == source_track.id
+    assert model.get_clip(first.id).track_id == source_track.id
+    assert model.get_clip(second.id).track_id == source_track.id
 
     editor.close()
     editor.deleteLater()

@@ -6,6 +6,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 
+from PySide6.QtCore import Qt
+
 from project_browser import ProjectBrowserWidget
 from project_model import ProjectAsset
 
@@ -64,16 +66,27 @@ def test_browser_search_and_kind_filter_are_combined(qapp):
         _asset("video-2", "intro.mp4", "video"),
     ])
 
+    def item_for(asset_id: str):
+        return next(
+            browser.asset_list.item(index)
+            for index in range(browser.asset_list.count())
+            if browser.asset_list.item(index).data(Qt.ItemDataRole.UserRole) == asset_id
+        )
+
+    scene_item = item_for("video-1")
+    voice_item = item_for("audio-1")
+    intro_item = item_for("video-2")
+
     browser.search_edit.setText("scene")
-    assert not browser.asset_list.item(0).isHidden()
-    assert browser.asset_list.item(1).isHidden()
-    assert browser.asset_list.item(2).isHidden()
+    assert not scene_item.isHidden()
+    assert voice_item.isHidden()
+    assert intro_item.isHidden()
 
     browser.search_edit.clear()
     browser.kind_filter.setCurrentIndex(browser.kind_filter.findData("audio"))
-    assert browser.asset_list.item(1).isHidden() is False
-    assert browser.asset_list.item(0).isHidden()
-    assert browser.asset_list.item(2).isHidden()
+    assert not voice_item.isHidden()
+    assert scene_item.isHidden()
+    assert intro_item.isHidden()
 
     browser.close()
     browser.deleteLater()

@@ -231,7 +231,7 @@ def _clip_envelope(clip: TimelineClip, local_frames: np.ndarray, sample_rate: in
         key_values = np.asarray([item["value"] for item in keyframes], dtype=np.float64)
         envelope = np.interp(curve_times, key_times, key_values).astype(np.float32)
         for left, right in zip(keyframes, keyframes[1:]):
-            segment = (curve_times >= left["time"]) & (curve_times <= right["time"])
+            segment = (curve_times >= left["time"]) & (curve_times < right["time"])
             if not np.any(segment):
                 continue
             if left["interpolation"] == "hold":

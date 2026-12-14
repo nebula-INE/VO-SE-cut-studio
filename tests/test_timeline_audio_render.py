@@ -319,6 +319,6 @@ def test_mixdown_volume_automation_honors_hold_interpolation():
     model, track = _audio_timeline()
     clip = model.add_clip(track.id, "audio", "automation", 0.5, asset_id="automation")
     model.set_keyframe(clip.id, 0.0, 0.2, interpolation="hold")
-    model.set_keyframe(clip.id, 0.5, 0.8)
+    model.set_keyframe(clip.id, 0.25, 0.8)
     frames = np.asarray([0, 2_000, 3_999], dtype=np.int64)
-    assert _clip_envelope(clip, frames, 8_000) == pytest.approx([0.2, 0.2, 0.2])
+    assert _clip_envelope(clip, frames, 8_000) == pytest.approx([0.2, 0.8, 0.8])

@@ -27,6 +27,7 @@ def test_volume_keyframes_support_hold_and_ease_in_out_interpolation():
     model.set_keyframe(clip.id, 0.0, 0.2, interpolation="hold")
     model.set_keyframe(clip.id, 2.0, 0.8)
     assert clip.keyframed_value("volume", 1.0) == pytest.approx(0.2)
+    assert clip.keyframed_value("volume", 2.0) == pytest.approx(0.8)
     model.set_keyframe(clip.id, 0.0, 0.2, interpolation="ease_in_out")
     assert clip.keyframed_value("volume", 0.5) == pytest.approx(0.29375)
     assert clip.keyframed_value("volume", 1.0) == pytest.approx(0.5)

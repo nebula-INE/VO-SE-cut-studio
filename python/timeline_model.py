@@ -229,7 +229,7 @@ class TimelineClip:
         if sample_time <= keys[0]["time"]:
             return float(keys[0]["value"])
         for left, right in zip(keys, keys[1:]):
-            if sample_time <= right["time"]:
+            if sample_time < right["time"]:
                 if left["interpolation"] == "hold":
                     return float(left["value"])
                 amount = (sample_time - left["time"]) / (right["time"] - left["time"])
@@ -950,9 +950,14 @@ class TimelineModel:
         if not 0.0 <= requested_time <= clip.duration:
             raise TimelineError("Keyframe time must be within the clip duration")
         key_value = _number(value, "keyframe value")
+        if isinstance(local_time, bool) or isinstance(value, bool):
+            raise TimelineError("Keyframe time and value must be numbers")
         if not 0.0 <= key_value <= 1.0:
             raise TimelineError("Volume keyframe value must be between 0 and 1")
         key_time = min(clip.duration, max(0.0, round(requested_time * self.frame_rate) / self.frame_rate))
+        replacing = any(abs(item["time"] - key_time) <= 1e-9 for item in clip.keyframes)
+        if not replacing and len(clip.keyframes) >= MAX_CLIP_KEYFRAMES:
+            raise TimelineError(f"A clip cannot contain more than {MAX_CLIP_KEYFRAMES} keyframes")
         clip.keyframes = [item for item in clip.keyframes if abs(item["time"] - key_time) > 1e-9]
         keyframe = {
             "property": "volume", "time": key_time,

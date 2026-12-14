@@ -244,6 +244,22 @@ def _clip_envelope(clip: TimelineClip, local_frames: np.ndarray, sample_rate: in
                 envelope[segment] = (
                     left["value"] + (right["value"] - left["value"]) * eased
                 ).astype(np.float32)
+            elif left["interpolation"] == "cubic":
+                amount = (curve_times[segment] - left["time"]) / (
+                    right["time"] - left["time"]
+                )
+                amount2 = amount * amount
+                amount3 = amount2 * amount
+                h00 = 2.0 * amount3 - 3.0 * amount2 + 1.0
+                h10 = amount3 - 2.0 * amount2 + amount
+                h01 = -2.0 * amount3 + 3.0 * amount2
+                h11 = amount3 - amount2
+                envelope[segment] = (
+                    h00 * left["value"]
+                    + h10 * left.get("out_tangent", 0.0)
+                    + h01 * right["value"]
+                    + h11 * right.get("in_tangent", 0.0)
+                ).astype(np.float32)
     else:
         envelope = np.full(local_frames.shape, clip.volume, dtype=np.float32)
     if clip.fade_in > 0.0:

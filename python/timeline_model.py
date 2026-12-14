@@ -18,7 +18,7 @@ CLIP_KINDS = frozenset({
     "video", "audio", "image", "voice", "text", "character", "motion", "other",
 })
 MIN_CLIP_DURATION_SEC = 0.05
-KEYFRAME_INTERPOLATIONS = frozenset({"linear", "hold", "ease_in_out"})
+KEYFRAME_INTERPOLATIONS = frozenset({"linear", "hold", "ease_in_out", "cubic"})
 MAX_CLIP_KEYFRAMES = 10_000
 TRACK_CLIP_KINDS = {
     "video": frozenset({"video"}),
@@ -84,12 +84,19 @@ def _normalize_volume_keyframes(kind: str, duration: float, keyframes: Any) -> l
             raise TimelineError("Keyframe time must be within the clip duration")
         if not 0.0 <= key_value <= 1.0:
             raise TimelineError("Volume keyframe value must be between 0 and 1")
-        normalized.append({
+        keyframe = {
             "property": "volume",
             "time": key_time,
             "value": key_value,
             "interpolation": interpolation,
-        })
+        }
+        for tangent_name in ("in_tangent", "out_tangent"):
+            if tangent_name in item:
+                tangent = _number(item[tangent_name], f"keyframe {tangent_name}")
+                if abs(tangent) > 2.0:
+                    raise TimelineError("Keyframe tangents must be between -2 and 2")
+                keyframe[tangent_name] = tangent
+        normalized.append(keyframe)
     normalized.sort(key=lambda item: item["time"])
     for previous, current in zip(normalized, normalized[1:]):
         if abs(current["time"] - previous["time"]) <= 1e-9:
@@ -235,6 +242,20 @@ class TimelineClip:
                 amount = (sample_time - left["time"]) / (right["time"] - left["time"])
                 if left["interpolation"] == "ease_in_out":
                     amount = amount * amount * (3.0 - 2.0 * amount)
+                    return float(left["value"] + (right["value"] - left["value"]) * amount)
+                if left["interpolation"] == "cubic":
+                    amount2 = amount * amount
+                    amount3 = amount2 * amount
+                    h00 = 2.0 * amount3 - 3.0 * amount2 + 1.0
+                    h10 = amount3 - 2.0 * amount2 + amount
+                    h01 = -2.0 * amount3 + 3.0 * amount2
+                    h11 = amount3 - amount2
+                    return float(
+                        h00 * left["value"]
+                        + h10 * left.get("out_tangent", 0.0)
+                        + h01 * right["value"]
+                        + h11 * right.get("in_tangent", 0.0)
+                    )
                 return float(left["value"] + (right["value"] - left["value"]) * amount)
         return float(keys[-1]["value"])
 
@@ -1028,16 +1049,21 @@ class TimelineModel:
         original_keyframes = [dict(item) for item in clip.keyframes]
         split_local_time = split_at - clip.start
         split_volume = clip.keyframed_value("volume", split_local_time)
-        preceding_keyframe = next(
+        exact_keyframe = next(
             (
-                item for item in reversed(original_keyframes)
-                if item["time"] <= split_local_time + 1e-9
+                item for item in original_keyframes
+                if abs(item["time"] - split_local_time) <= 1e-9
             ),
             None,
         )
-        split_interpolation = (
-            preceding_keyframe["interpolation"]
-            if preceding_keyframe is not None else "linear"
+        split_segment = next(
+            (
+                (left, right) for left, right in zip(
+                    original_keyframes, original_keyframes[1:]
+                )
+                if left["time"] < split_local_time < right["time"]
+            ),
+            None,
         )
         left_keyframes: list[dict[str, Any]] = []
         right_keyframes: list[dict[str, Any]] = []
@@ -1046,19 +1072,77 @@ class TimelineModel:
                 dict(item) for item in original_keyframes
                 if item["time"] < left_duration - 1e-9
             ]
-            left_keyframes.append({
+            left_boundary = {
                 "property": "volume", "time": left_duration,
                 "value": split_volume, "interpolation": "linear",
-            })
-            right_keyframes = [{
+            }
+            right_anchor = {
                 "property": "volume", "time": 0.0,
-                "value": split_volume, "interpolation": split_interpolation,
-            }]
-            right_keyframes.extend(
-                {**item, "time": item["time"] - left_duration}
-                for item in original_keyframes
-                if item["time"] > left_duration + 1e-9
-            )
+                "value": split_volume, "interpolation": "linear",
+            }
+            if exact_keyframe is not None:
+                # A split on an existing key keeps both incoming and outgoing
+                # interpolation metadata on the new clip boundaries.
+                left_boundary.update(exact_keyframe)
+                left_boundary["time"] = left_duration
+                right_anchor.update(exact_keyframe)
+                right_anchor["time"] = 0.0
+            elif split_segment is not None:
+                left_key, right_key = split_segment
+                progress = (
+                    (split_local_time - left_key["time"])
+                    / (right_key["time"] - left_key["time"])
+                )
+                if left_key["interpolation"] in {"ease_in_out", "cubic"}:
+                    # Split the cubic Bezier representation with de Casteljau.
+                    # This preserves the exact easing shape on both clips.
+                    if left_key["interpolation"] == "ease_in_out":
+                        start_tangent = end_tangent = 0.0
+                    else:
+                        start_tangent = float(left_key.get("out_tangent", 0.0))
+                        end_tangent = float(right_key.get("in_tangent", 0.0))
+                    p0 = float(left_key["value"])
+                    p1 = p0 + start_tangent / 3.0
+                    p3 = float(right_key["value"])
+                    p2 = p3 - end_tangent / 3.0
+                    lerp = lambda a, b: a + (b - a) * progress
+                    q0, q1, q2 = lerp(p0, p1), lerp(p1, p2), lerp(p2, p3)
+                    r0, r1 = lerp(q0, q1), lerp(q1, q2)
+                    split_value = lerp(r0, r1)
+                    left_out = 3.0 * (q0 - p0)
+                    left_in = 3.0 * (split_value - r0)
+                    right_out = 3.0 * (r1 - split_value)
+                    right_in = 3.0 * (p3 - q2)
+                    left_keyframes[-1]["interpolation"] = "cubic"
+                    left_keyframes[-1]["out_tangent"] = left_out
+                    left_boundary["value"] = split_value
+                    left_boundary["in_tangent"] = left_in
+                    right_anchor.update({
+                        "value": split_value,
+                        "interpolation": "cubic",
+                        "out_tangent": right_out,
+                    })
+                    next_key = {
+                        **right_key,
+                        "time": right_key["time"] - left_duration,
+                        "in_tangent": right_in,
+                    }
+                    right_keyframes = [right_anchor, next_key]
+                    right_keyframes.extend(
+                        {**item, "time": item["time"] - left_duration}
+                        for item in original_keyframes
+                        if item["time"] > right_key["time"] + 1e-9
+                    )
+                else:
+                    right_anchor["interpolation"] = left_key["interpolation"]
+            if not right_keyframes:
+                right_keyframes = [right_anchor]
+                right_keyframes.extend(
+                    {**item, "time": item["time"] - left_duration}
+                    for item in original_keyframes
+                    if item["time"] > left_duration + 1e-9
+                )
+            left_keyframes.append(left_boundary)
         right = TimelineClip(
             id=uuid.uuid4().hex,
             track_id=clip.track_id,

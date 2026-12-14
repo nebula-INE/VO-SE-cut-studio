@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from timeline_audio import active_audio_clips, clip_volume_at
 from timeline_model import TimelineModel
 

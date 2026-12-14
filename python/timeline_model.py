@@ -1021,7 +1021,19 @@ class TimelineModel:
             raise TimelineError("Split point must leave at least 0.05 seconds on both sides")
         left_duration = split_at - clip.start
         original_keyframes = [dict(item) for item in clip.keyframes]
-        split_volume = clip.keyframed_value("volume", split_at - clip.start)
+        split_local_time = split_at - clip.start
+        split_volume = clip.keyframed_value("volume", split_local_time)
+        preceding_keyframe = next(
+            (
+                item for item in reversed(original_keyframes)
+                if item["time"] <= split_local_time + 1e-9
+            ),
+            None,
+        )
+        split_interpolation = (
+            preceding_keyframe["interpolation"]
+            if preceding_keyframe is not None else "linear"
+        )
         left_keyframes: list[dict[str, Any]] = []
         right_keyframes: list[dict[str, Any]] = []
         if original_keyframes:
@@ -1035,7 +1047,7 @@ class TimelineModel:
             })
             right_keyframes = [{
                 "property": "volume", "time": 0.0,
-                "value": split_volume, "interpolation": "linear",
+                "value": split_volume, "interpolation": split_interpolation,
             }]
             right_keyframes.extend(
                 {**item, "time": item["time"] - left_duration}

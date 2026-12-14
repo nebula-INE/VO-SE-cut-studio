@@ -88,3 +88,24 @@ def test_volume_keyframes_reject_unsupported_properties_and_interpolation():
         TimelineModel.from_dict(payload)
     with pytest.raises(TimelineError, match="Unsupported keyframe interpolation"):
         model.set_keyframe(clip.id, 0.0, 0.5, interpolation="spline")
+
+
+
+@pytest.mark.parametrize(
+    ("interpolation", "split_at", "sample", "expected"),
+    [
+        ("hold", 2.0, 1.0, 0.2),
+        ("ease_in_out", 2.0, 1.0, 0.29375),
+        ("ease_in_out", 1.0, 0.5, 0.115625),
+    ],
+)
+def test_clip_split_preserves_interpolation_to_the_right(
+    interpolation, split_at, sample, expected
+):
+    model, clip = _audio_clip()
+    model.set_keyframe(clip.id, 0.0, 0.2, interpolation=interpolation)
+    model.set_keyframe(clip.id, 4.0, 0.8)
+    original_value = clip.keyframed_value("volume", split_at + sample)
+    _left, right = model.split_clip(clip.id, split_at)
+    assert right.keyframed_value("volume", sample) == pytest.approx(original_value)
+    assert right.keyframed_value("volume", sample) == pytest.approx(expected)

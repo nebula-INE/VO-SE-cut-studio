@@ -780,6 +780,68 @@ class TimelineModel:
             slipped.append(clip)
         return slipped
 
+    def roll_edit(
+        self,
+        left_clip_id: str,
+        right_clip_id: str,
+        delta_seconds: float,
+    ) -> tuple[TimelineClip, TimelineClip]:
+        """Move the cut between two adjacent clips without changing sequence length.
+
+        The left clip grows by delta_seconds. The right clip moves by the same
+        amount, shrinks by that amount, and advances its source in-point so its
+        source out-point remains unchanged. All validation happens before any
+        clip is mutated.
+        """
+        if left_clip_id == right_clip_id:
+            raise TimelineError("Roll edit requires two different clips")
+        left = self.get_clip(left_clip_id)
+        right = self.get_clip(right_clip_id)
+        if left is None or right is None:
+            raise TimelineError("Roll edit references an unknown clip")
+        if left.track_id != right.track_id:
+            raise TimelineError("Roll edit clips must be on the same track")
+        track = self.get_track(left.track_id)
+        if track is None:
+            raise TimelineError("Roll edit track no longer exists")
+        if track.locked:
+            raise TimelineError(f"Track is locked: {track.name}")
+
+        tolerance = max(1e-6, 0.5 / max(1.0, self.frame_rate))
+        if abs(right.start - left.end) > tolerance:
+            raise TimelineError("Roll edit requires adjacent clips with a shared cut")
+
+        delta = _number(delta_seconds, "roll edit delta")
+        new_left_duration = left.duration + delta
+        new_right_start = right.start + delta
+        new_right_duration = right.duration - delta
+        new_right_source_in = right.source_in + delta
+        if new_left_duration < MIN_CLIP_DURATION_SEC:
+            raise TimelineError("Roll edit would make the left clip too short")
+        if new_right_duration < MIN_CLIP_DURATION_SEC:
+            raise TimelineError("Roll edit would make the right clip too short")
+        if new_right_start < 0.0:
+            raise TimelineError("Roll edit would move the right clip before zero")
+        if new_right_source_in < 0.0:
+            raise TimelineError("Roll edit would move the right source in-point before zero")
+
+        new_left_fade_in = min(left.fade_in, new_left_duration)
+        new_left_fade_out = min(left.fade_out, new_left_duration)
+        new_right_fade_in = min(right.fade_in, new_right_duration)
+        new_right_fade_out = min(right.fade_out, new_right_duration)
+
+        left.duration = new_left_duration
+        left.fade_in = new_left_fade_in
+        left.fade_out = new_left_fade_out
+        left.auto_generated = False
+        right.start = new_right_start
+        right.duration = new_right_duration
+        right.source_in = new_right_source_in
+        right.fade_in = new_right_fade_in
+        right.fade_out = new_right_fade_out
+        right.auto_generated = False
+        return left, right
+
     def set_audio_properties(
         self,
         clip_id: str,

@@ -509,3 +509,60 @@ def test_ripple_delete_rejects_locked_tracks_without_mutating_timeline():
 
     assert model.get_clip(first.id) is not None
     assert model.get_clip(following.id).start == pytest.approx(2.0)
+
+
+
+def test_roll_edit_moves_shared_cut_and_preserves_sequence_and_source_out():
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    left = model.add_clip(
+        track.id, "video", "left", 2.0, start=1.0, source_in=1.0,
+        asset_id="left",
+    )
+    right = model.add_clip(
+        track.id, "video", "right", 2.0, start=3.0, source_in=5.0,
+        asset_id="right",
+    )
+    original_sequence_end = right.end
+    original_source_out = right.source_out
+
+    model.roll_edit(left.id, right.id, 0.5)
+
+    assert left.duration == pytest.approx(2.5)
+    assert right.start == pytest.approx(3.5)
+    assert right.duration == pytest.approx(1.5)
+    assert right.source_in == pytest.approx(5.5)
+    assert right.source_out == pytest.approx(original_source_out)
+    assert right.end == pytest.approx(original_sequence_end)
+
+    model.roll_edit(left.id, right.id, -0.75)
+    assert left.duration == pytest.approx(1.75)
+    assert right.start == pytest.approx(2.75)
+    assert right.duration == pytest.approx(2.25)
+    assert right.source_in == pytest.approx(4.75)
+    assert right.source_out == pytest.approx(original_source_out)
+
+
+def test_roll_edit_rejects_non_adjacent_locked_and_too_short_edits_atomically():
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    left = model.add_clip(track.id, "video", "left", 1.0, start=1.0, asset_id="left")
+    right = model.add_clip(track.id, "video", "right", 1.0, start=2.0, asset_id="right")
+    before = (left.duration, right.start, right.duration, right.source_in)
+
+    with pytest.raises(TimelineError, match="too short"):
+        model.roll_edit(left.id, right.id, 0.96)
+    assert (left.duration, right.start, right.duration, right.source_in) == before
+
+    right.start = 2.2
+    with pytest.raises(TimelineError, match="adjacent"):
+        model.roll_edit(left.id, right.id, 0.1)
+    assert (left.duration, right.start, right.duration, right.source_in) == (
+        before[0], 2.2, before[2], before[3]
+    )
+
+    right.start = 2.0
+    track.locked = True
+    with pytest.raises(TimelineError, match="locked"):
+        model.roll_edit(left.id, right.id, 0.1)
+    assert (left.duration, right.start, right.duration, right.source_in) == before

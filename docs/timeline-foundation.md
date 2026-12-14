@@ -10,6 +10,7 @@
 - Use グループ化 or Ctrl+G to group at least two clips. Use グループ解除 or Ctrl+Shift+G to ungroup the selected group.
 - Track rows can be selected from their headers and locked/unlocked from the timeline toolbar. Locked clips are preserved by multi-delete and cannot be moved, duplicated, grouped, or ungrouped.
 - Ripple delete closes selected time ranges on each affected track. The ripple-edit toggle also shifts following clips when a clip's right edge is trimmed.
+- Enable ロール編集 and drag the shared edge between adjacent clips to move the cut. The left clip gains or loses the same duration that the right clip loses or gains; the right clip's source out-point and the sequence end remain fixed. Frame, beat, playhead, and other clip-edge snapping continue to apply. The operation is undoable.
 - Undo/redo is available from the timeline toolbar and standard keyboard shortcuts. Timeline snapshots include clip properties, group membership, and track lock state.
 
 ## Preview and timeline synchronization

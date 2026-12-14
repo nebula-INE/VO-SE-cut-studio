@@ -66,6 +66,9 @@ class TimelineCanvas(QWidget):
         self._drag_originals: dict[str, dict] = {}
         self._ripple_originals: dict[str, float] = {}
         self.ripple_edit_enabled = False
+        self.roll_edit_enabled = False
+        self._roll_right_clip_id: str | None = None
+        self._roll_applied_delta = 0.0
         self._drag_mode: str | None = None
         self._drag_clip_id: str | None = None
         self._drag_origin_x = 0.0
@@ -103,6 +106,8 @@ class TimelineCanvas(QWidget):
         self._drag_clip_id = None
         self._drag_originals.clear()
         self._ripple_originals.clear()
+        self._roll_right_clip_id = None
+        self._roll_applied_delta = 0.0
         self._drop_target_track_id = None
         self._drop_target_valid = True
         self.playhead_seconds = 0.0
@@ -193,6 +198,43 @@ class TimelineCanvas(QWidget):
 
     def set_ripple_edit_enabled(self, enabled: bool) -> None:
         self.ripple_edit_enabled = bool(enabled)
+
+    def set_roll_edit_enabled(self, enabled: bool) -> None:
+        self.roll_edit_enabled = bool(enabled)
+        self.update()
+
+    def _roll_pair_at_edge(
+        self, clip: TimelineClip, x: float, rect: QRectF
+    ) -> tuple[TimelineClip, TimelineClip] | None:
+        """Find the adjacent same-track pair when the shared cut is targeted."""
+        track = self.model.get_track(clip.track_id)
+        if track is None or track.locked:
+            return None
+        edge_tolerance_px = max(2 * self.HANDLE_WIDTH, 10.0)
+        time_tolerance = max(1e-6, 0.5 / max(1.0, self.model.frame_rate))
+        neighbors = [
+            item for item in self.model.clips
+            if item.id != clip.id and item.track_id == clip.track_id
+        ]
+
+        if abs(x - rect.right()) <= edge_tolerance_px:
+            following = min(
+                neighbors,
+                key=lambda item: abs(item.start - clip.end),
+                default=None,
+            )
+            if following is not None and abs(following.start - clip.end) <= time_tolerance:
+                return clip, following
+
+        if abs(x - rect.left()) <= edge_tolerance_px:
+            preceding = min(
+                neighbors,
+                key=lambda item: abs(item.end - clip.start),
+                default=None,
+            )
+            if preceding is not None and abs(preceding.end - clip.start) <= time_tolerance:
+                return preceding, clip
+        return None
 
     def _apply_ripple_trim(self, clip_id: str, new_duration: float) -> None:
         clip = self.model.get_clip(clip_id)
@@ -402,6 +444,38 @@ class TimelineCanvas(QWidget):
         if clip.id not in self.selected_clip_ids:
             return
         track = self.model.get_track(clip.track_id)
+        if (
+            self.roll_edit_enabled
+            and not (event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            and track is not None
+            and not track.locked
+        ):
+            pair = self._roll_pair_at_edge(clip, x, rect)
+            if pair is not None:
+                left, right = pair
+                self.selected_track_id = track.id
+                self.track_selection_changed.emit(track.id)
+                self._drag_clip_id = left.id
+                self._roll_right_clip_id = right.id
+                self._drag_origin_x = x
+                self._original_start = left.start
+                self._original_duration = left.duration
+                self._original_source_in = left.source_in
+                self._drag_originals = {
+                    item.id: {
+                        "start": item.start,
+                        "duration": item.duration,
+                        "source_in": item.source_in,
+                        "fade_in": item.fade_in,
+                        "fade_out": item.fade_out,
+                        "track_id": item.track_id,
+                    }
+                    for item in (left, right)
+                }
+                self._roll_applied_delta = 0.0
+                self._drag_mode = "roll"
+                self._drag_changed = False
+                return
         if track is None or track.locked:
             return
         self.selected_track_id = track.id
@@ -460,7 +534,23 @@ class TimelineCanvas(QWidget):
             float(event.position().x()) - self._drag_origin_x
         ) / self.pixels_per_second
         try:
-            if self._drag_mode == "slip":
+            if self._drag_mode == "roll":
+                right_id = self._roll_right_clip_id
+                if right_id is None:
+                    raise TimelineError("Roll edit partner is missing")
+                original_cut = self._original_start + self._original_duration
+                snapped_cut = self._snap_time(
+                    original_cut + delta,
+                    exclude_clip_ids={self._drag_clip_id, right_id},
+                )
+                requested_delta = snapped_cut - original_cut
+                incremental_delta = requested_delta - self._roll_applied_delta
+                if abs(incremental_delta) > 1e-12:
+                    self.model.roll_edit(
+                        self._drag_clip_id, right_id, incremental_delta
+                    )
+                    self._roll_applied_delta = requested_delta
+            elif self._drag_mode == "slip":
                 # Apply one shared source-time offset to the current selection.
                 # Clamp at zero so the gesture never creates a negative source in-point.
                 source_in_values = [
@@ -540,7 +630,8 @@ class TimelineCanvas(QWidget):
         except (TimelineError, ValueError):
             self.update()
             return
-        self._drag_changed = True
+        if self._drag_mode != "roll" or abs(self._roll_applied_delta) > 1e-12:
+            self._drag_changed = True
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
@@ -550,6 +641,8 @@ class TimelineCanvas(QWidget):
             self.changed.emit()
         self._drag_mode = None
         self._drag_clip_id = None
+        self._roll_right_clip_id = None
+        self._roll_applied_delta = 0.0
         self._drag_changed = False
         self._drag_originals.clear()
         self._ripple_originals.clear()
@@ -767,6 +860,8 @@ class TimelineEditorWidget(QWidget):
         self.track_lock_button.setEnabled(False)
         self.ripple_edit_checkbox = QCheckBox("リップル編集")
         self.ripple_edit_checkbox.setToolTip("右端をトリミングすると、後続クリップを同じ量だけ移動します")
+        self.roll_edit_checkbox = QCheckBox("ロール編集")
+        self.roll_edit_checkbox.setToolTip("隣接クリップの境界をドラッグして、片側を伸ばした分だけ反対側を短くします")
         self.ripple_delete_button = QPushButton("リップル削除")
         self.ripple_delete_button.setEnabled(False)
         self.selection_label = QLabel("クリップ未選択")
@@ -848,6 +943,7 @@ class TimelineEditorWidget(QWidget):
         toolbar.addWidget(self.undo_button)
         toolbar.addWidget(self.redo_button)
         toolbar.addWidget(self.ripple_edit_checkbox)
+        toolbar.addWidget(self.roll_edit_checkbox)
         toolbar.addWidget(self.ripple_delete_button)
         toolbar.addWidget(self.track_lock_button)
         toolbar.addWidget(self.selection_label)
@@ -934,6 +1030,7 @@ class TimelineEditorWidget(QWidget):
         self.ungroup_button.clicked.connect(self.ungroup_selected)
         self.canvas.set_frame_snap_enabled(self.frame_snap_checkbox.isChecked())
         self.ripple_edit_checkbox.toggled.connect(self.canvas.set_ripple_edit_enabled)
+        self.roll_edit_checkbox.toggled.connect(self.canvas.set_roll_edit_enabled)
         self.ripple_delete_button.clicked.connect(self.ripple_delete_selected)
         self.track_lock_button.clicked.connect(self.toggle_selected_track_lock)
         self.changed.connect(self._capture_history)

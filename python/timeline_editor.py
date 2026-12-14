@@ -453,6 +453,8 @@ class TimelineCanvas(QWidget):
             pair = self._roll_pair_at_edge(clip, x, rect)
             if pair is not None:
                 left, right = pair
+                self.selected_track_id = track.id
+                self.track_selection_changed.emit(track.id)
                 self._drag_clip_id = left.id
                 self._roll_right_clip_id = right.id
                 self._drag_origin_x = x

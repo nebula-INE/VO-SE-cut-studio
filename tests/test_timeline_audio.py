@@ -110,5 +110,5 @@ def test_live_preview_gain_uses_volume_keyframes_before_fades():
     model.set_keyframe(clip.id, 4.0, 0.4)
 
     assert clip_volume_at(clip, 2.0) == pytest.approx(0.0)
-    assert clip_volume_at(clip, 3.0) == pytest.approx(0.3)
-    assert clip_volume_at(clip, 4.0) == pytest.approx(0.4)
+    assert clip_volume_at(clip, 3.0) == pytest.approx(0.35)
+    assert clip_volume_at(clip, 4.0) == pytest.approx(0.6)

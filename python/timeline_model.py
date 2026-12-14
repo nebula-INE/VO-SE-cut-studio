@@ -1,0 +1,1133 @@
+"""Non-destructive multi-track timeline model for aural Studio.
+
+The model is intentionally independent from Qt and media decoders. Clips refer
+to project asset IDs (or script line IDs); trimming changes source_in/duration
+without modifying original media.
+"""
+from __future__ import annotations
+
+import math
+import uuid
+from dataclasses import asdict, dataclass, field, replace
+from typing import Any
+
+
+TIMELINE_SCHEMA_VERSION = 1
+TRACK_KINDS = frozenset({"video", "audio", "overlay", "motion", "other"})
+CLIP_KINDS = frozenset({
+    "video", "audio", "image", "voice", "text", "character", "motion", "other",
+})
+MIN_CLIP_DURATION_SEC = 0.05
+KEYFRAME_INTERPOLATIONS = frozenset({"linear", "hold", "ease_in_out"})
+MAX_CLIP_KEYFRAMES = 10_000
+TRACK_CLIP_KINDS = {
+    "video": frozenset({"video"}),
+    "audio": frozenset({"audio", "voice"}),
+    "overlay": frozenset({"image", "text", "character"}),
+    "motion": frozenset({"motion"}),
+    "other": CLIP_KINDS,
+}
+
+
+class TimelineError(ValueError):
+    """Raised when timeline data or an edit operation is invalid."""
+
+
+def _number(value: Any, label: str) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise TimelineError(f"{label} must be a number") from exc
+    if not math.isfinite(result):
+        raise TimelineError(f"{label} must be finite")
+    return result
+
+
+def _validate_audio_properties(
+    volume: Any, fade_in: Any, fade_out: Any, duration: Any
+) -> None:
+    volume_value = _number(volume, "clip volume")
+    fade_in_value = _number(fade_in, "clip fade_in")
+    fade_out_value = _number(fade_out, "clip fade_out")
+    duration_value = _number(duration, "clip duration")
+    if not 0.0 <= volume_value <= 1.0:
+        raise TimelineError("Clip volume must be between 0 and 1")
+    if fade_in_value < 0.0 or fade_out_value < 0.0:
+        raise TimelineError("Clip fade durations cannot be negative")
+    if fade_in_value > duration_value or fade_out_value > duration_value:
+        raise TimelineError("Clip fade duration cannot exceed clip duration")
+
+
+def _normalize_volume_keyframes(kind: str, duration: float, keyframes: Any) -> list[dict[str, Any]]:
+    """Validate and normalize clip-local volume automation keyframes."""
+    if not isinstance(keyframes, list):
+        raise TimelineError("Clip keyframes must be an array")
+    if len(keyframes) > MAX_CLIP_KEYFRAMES:
+        raise TimelineError("Too many clip keyframes")
+    if keyframes and kind not in {"audio", "voice"}:
+        raise TimelineError("Volume keyframes are only supported on audio and voice clips")
+    normalized = []
+    for item in keyframes:
+        if not isinstance(item, dict):
+            raise TimelineError("Every clip keyframe must be an object")
+        if item.get("property", "volume") != "volume":
+            raise TimelineError("Unsupported keyframe property")
+        raw_time, raw_value = item.get("time"), item.get("value")
+        if isinstance(raw_time, bool) or isinstance(raw_value, bool):
+            raise TimelineError("Keyframe time and value must be numbers")
+        key_time = _number(raw_time, "keyframe time")
+        key_value = _number(raw_value, "keyframe value")
+        interpolation = item.get("interpolation", "linear")
+        if not isinstance(interpolation, str) or interpolation not in KEYFRAME_INTERPOLATIONS:
+            raise TimelineError(f"Unsupported keyframe interpolation: {interpolation}")
+        if not 0.0 <= key_time <= duration:
+            raise TimelineError("Keyframe time must be within the clip duration")
+        if not 0.0 <= key_value <= 1.0:
+            raise TimelineError("Volume keyframe value must be between 0 and 1")
+        normalized.append({
+            "property": "volume",
+            "time": key_time,
+            "value": key_value,
+            "interpolation": interpolation,
+        })
+    normalized.sort(key=lambda item: item["time"])
+    for previous, current in zip(normalized, normalized[1:]):
+        if abs(current["time"] - previous["time"]) <= 1e-9:
+            raise TimelineError("A clip cannot have duplicate keyframes at the same time")
+    return normalized
+
+
+def _validate_character_transform(
+    kind: str,
+    position_x: Any,
+    position_y: Any,
+    scale: Any,
+    rotation_deg: Any,
+) -> tuple[float | None, float | None, float, float]:
+    """Validate clip-level visual transforms while keeping legacy defaults."""
+    if (position_x is None) != (position_y is None):
+        raise TimelineError("Character position_x and position_y must both be set or both be automatic")
+
+    normalized_x = None if position_x is None else _number(position_x, "character position_x")
+    normalized_y = None if position_y is None else _number(position_y, "character position_y")
+    normalized_scale = _number(scale, "character scale")
+    normalized_rotation = _number(rotation_deg, "character rotation_deg")
+
+    if normalized_x is not None and not 0.0 <= normalized_x <= 1.0:
+        raise TimelineError("Character position_x must be between 0 and 1")
+    if normalized_y is not None and not 0.0 <= normalized_y <= 1.0:
+        raise TimelineError("Character position_y must be between 0 and 1")
+    if not 0.1 <= normalized_scale <= 2.5:
+        raise TimelineError("Character scale must be between 0.1 and 2.5")
+    if not -180.0 <= normalized_rotation <= 180.0:
+        raise TimelineError("Character rotation_deg must be between -180 and 180")
+    if kind != "character" and (
+        normalized_x is not None
+        or normalized_y is not None
+        or normalized_scale != 1.0
+        or normalized_rotation != 0.0
+    ):
+        raise TimelineError("Visual transforms are only supported on character clips")
+
+    return normalized_x, normalized_y, normalized_scale, normalized_rotation
+
+
+@dataclass
+class TimelineTrack:
+    id: str
+    name: str
+    kind: str
+    muted: bool = False
+    locked: bool = False
+    visible: bool = True
+
+    @classmethod
+    def create(cls, name: str, kind: str) -> "TimelineTrack":
+        return cls(id=uuid.uuid4().hex, name=name.strip(), kind=kind)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TimelineTrack":
+        if not isinstance(data, dict):
+            raise TimelineError("Timeline track must be an object")
+        try:
+            track = cls(
+                id=str(data["id"]),
+                name=str(data["name"]),
+                kind=str(data["kind"]),
+                muted=data.get("muted", False),
+                locked=data.get("locked", False),
+                visible=data.get("visible", True),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TimelineError(f"Invalid timeline track: {exc}") from exc
+        if not track.id or not track.name.strip():
+            raise TimelineError("Timeline track id and name must not be empty")
+        if track.kind not in TRACK_KINDS:
+            raise TimelineError(f"Unsupported timeline track kind: {track.kind}")
+        if not all(isinstance(flag, bool) for flag in (track.muted, track.locked, track.visible)):
+            raise TimelineError("Timeline track flags must be booleans")
+        return track
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class TimelineClip:
+    id: str
+    track_id: str
+    kind: str
+    name: str
+    start: float
+    duration: float
+    source_in: float = 0.0
+    asset_id: str | None = None
+    script_line_id: str | None = None
+    auto_generated: bool = False
+    enabled: bool = True
+    # Qt QAudioOutput uses a normalized linear gain in the [0, 1] range.
+    volume: float = 1.0
+    fade_in: float = 0.0
+    fade_out: float = 0.0
+    # Character stage position is normalized to [0, 1]; None keeps auto layout.
+    position_x: float | None = None
+    position_y: float | None = None
+    scale: float = 1.0
+    rotation_deg: float = 0.0
+    # Append-only fields keep the positional constructor signature compatible.
+    group_id: str | None = None
+    keyframes: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def end(self) -> float:
+        return self.start + self.duration
+
+    @property
+    def source_out(self) -> float:
+        return self.source_in + self.duration
+
+    def source_time_at(self, timeline_seconds: float) -> float:
+        """Convert a timeline position to its clamped source-media position."""
+        timeline_value = _number(timeline_seconds, "timeline time")
+        offset = min(max(0.0, timeline_value - self.start), self.duration)
+        return self.source_in + offset
+
+    def timeline_time_at(self, source_seconds: float) -> float:
+        """Convert a source-media timestamp to its clamped timeline position."""
+        source_value = _number(source_seconds, "source time")
+        offset = min(max(0.0, source_value - self.source_in), self.duration)
+        return self.start + offset
+
+    def keyframed_value(self, property_name: str, local_time: float) -> float:
+        """Evaluate volume automation at a time relative to this clip's start."""
+        if property_name != "volume":
+            raise TimelineError(f"Unsupported keyframe property: {property_name}")
+        if not self.keyframes:
+            return self.volume
+        sample_time = min(max(0.0, _number(local_time, "keyframe sample time")), self.duration)
+        keys = self.keyframes
+        if sample_time <= keys[0]["time"]:
+            return float(keys[0]["value"])
+        for left, right in zip(keys, keys[1:]):
+            if sample_time <= right["time"]:
+                if left["interpolation"] == "hold":
+                    return float(left["value"])
+                amount = (sample_time - left["time"]) / (right["time"] - left["time"])
+                if left["interpolation"] == "ease_in_out":
+                    amount = amount * amount * (3.0 - 2.0 * amount)
+                return float(left["value"] + (right["value"] - left["value"]) * amount)
+        return float(keys[-1]["value"])
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TimelineClip":
+        if not isinstance(data, dict):
+            raise TimelineError("Timeline clip must be an object")
+        try:
+            clip = cls(
+                id=str(data["id"]),
+                track_id=str(data["track_id"]),
+                kind=str(data["kind"]),
+                name=str(data.get("name") or data["kind"]),
+                start=_number(data["start"], "clip start"),
+                duration=_number(data["duration"], "clip duration"),
+                source_in=_number(data.get("source_in", 0.0), "clip source_in"),
+                asset_id=str(data["asset_id"]) if data.get("asset_id") is not None else None,
+                script_line_id=(
+                    str(data["script_line_id"]) if data.get("script_line_id") is not None else None
+                ),
+                group_id=(
+                    str(data["group_id"]) if data.get("group_id") is not None else None
+                ),
+                auto_generated=data.get("auto_generated", False),
+                enabled=data.get("enabled", True),
+                volume=_number(data.get("volume", 1.0), "clip volume"),
+                fade_in=_number(data.get("fade_in", 0.0), "clip fade_in"),
+                fade_out=_number(data.get("fade_out", 0.0), "clip fade_out"),
+                position_x=(
+                    None if data.get("position_x") is None
+                    else _number(data.get("position_x"), "character position_x")
+                ),
+                position_y=(
+                    None if data.get("position_y") is None
+                    else _number(data.get("position_y"), "character position_y")
+                ),
+                scale=_number(data.get("scale", 1.0), "character scale"),
+                rotation_deg=_number(data.get("rotation_deg", 0.0), "character rotation_deg"),
+                keyframes=data.get("keyframes", []),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            if isinstance(exc, TimelineError):
+                raise
+            raise TimelineError(f"Invalid timeline clip: {exc}") from exc
+        if not clip.id or not clip.track_id or not clip.name.strip():
+            raise TimelineError("Timeline clip id, track_id and name must not be empty")
+        if clip.group_id is not None and not clip.group_id.strip():
+            raise TimelineError("Timeline clip group_id must not be empty")
+        if clip.kind not in CLIP_KINDS:
+            raise TimelineError(f"Unsupported timeline clip kind: {clip.kind}")
+        if clip.start < 0 or clip.source_in < 0:
+            raise TimelineError("Clip start and source_in cannot be negative")
+        if clip.duration < MIN_CLIP_DURATION_SEC:
+            raise TimelineError(f"Clip duration must be at least {MIN_CLIP_DURATION_SEC} seconds")
+        if not isinstance(clip.enabled, bool):
+            raise TimelineError("Timeline clip enabled flag must be a boolean")
+        if not isinstance(clip.auto_generated, bool):
+            raise TimelineError("Timeline clip auto_generated flag must be a boolean")
+        if clip.asset_id is None and clip.script_line_id is None:
+            raise TimelineError("Timeline clip must reference an asset or a script line")
+        _validate_audio_properties(clip.volume, clip.fade_in, clip.fade_out, clip.duration)
+        clip.keyframes = _normalize_volume_keyframes(clip.kind, clip.duration, clip.keyframes)
+        if clip.kind not in {"audio", "voice"} and (
+            clip.volume != 1.0 or clip.fade_in != 0.0 or clip.fade_out != 0.0
+        ):
+            raise TimelineError("Audio properties are only supported on audio and voice clips")
+        (
+            clip.position_x,
+            clip.position_y,
+            clip.scale,
+            clip.rotation_deg,
+        ) = _validate_character_transform(
+            clip.kind, clip.position_x, clip.position_y, clip.scale, clip.rotation_deg
+        )
+        return clip
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class TimelineModel:
+    tracks: list[TimelineTrack] = field(default_factory=list)
+    clips: list[TimelineClip] = field(default_factory=list)
+    frame_rate: float = 30.0
+
+    @classmethod
+    def create_default(cls, frame_rate: float = 30.0) -> "TimelineModel":
+        return cls(
+            frame_rate=_number(frame_rate, "timeline frame_rate"),
+            tracks=[
+                TimelineTrack.create("Video 1", "video"),
+                TimelineTrack.create("Audio 1", "audio"),
+                TimelineTrack.create("Overlay 1", "overlay"),
+                TimelineTrack.create("Motion 1", "motion"),
+            ],
+        )
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "TimelineModel":
+        if data is None or data == {}:
+            return cls.create_default()
+        if not isinstance(data, dict):
+            raise TimelineError("Timeline root must be an object")
+        version = data.get("schema_version")
+        if type(version) is not int or version != TIMELINE_SCHEMA_VERSION:
+            raise TimelineError(
+                f"Unsupported timeline schema version: {version!r} "
+                f"(supported: {TIMELINE_SCHEMA_VERSION})"
+            )
+        raw_tracks = data.get("tracks", [])
+        raw_clips = data.get("clips", [])
+        if not isinstance(raw_tracks, list) or not isinstance(raw_clips, list):
+            raise TimelineError("Timeline tracks and clips must be arrays")
+        model = cls(
+            frame_rate=_number(data.get("frame_rate", 30.0), "timeline frame_rate"),
+            tracks=[TimelineTrack.from_dict(item) for item in raw_tracks],
+            clips=[TimelineClip.from_dict(item) for item in raw_clips],
+        )
+        if not 1.0 <= model.frame_rate <= 240.0:
+            raise TimelineError("Timeline frame_rate must be between 1 and 240")
+        model._validate()
+        return model
+
+    def to_dict(self) -> dict[str, Any]:
+        self._validate()
+        return {
+            "schema_version": TIMELINE_SCHEMA_VERSION,
+            "frame_rate": self.frame_rate,
+            "tracks": [track.to_dict() for track in self.tracks],
+            "clips": [clip.to_dict() for clip in self.clips],
+        }
+
+    def _validate(self) -> None:
+        track_ids = [track.id for track in self.tracks]
+        clip_ids = [clip.id for clip in self.clips]
+        if len(track_ids) != len(set(track_ids)):
+            raise TimelineError("Timeline contains duplicate track IDs")
+        if len(clip_ids) != len(set(clip_ids)):
+            raise TimelineError("Timeline contains duplicate clip IDs")
+        if not 1.0 <= self.frame_rate <= 240.0 or not math.isfinite(self.frame_rate):
+            raise TimelineError("Timeline frame_rate must be between 1 and 240")
+        track_map = {track.id: track for track in self.tracks}
+        for clip in self.clips:
+            track = track_map.get(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if clip.kind not in TRACK_CLIP_KINDS[track.kind]:
+                raise TimelineError(
+                    f"Clip kind {clip.kind} is not supported on {track.kind} tracks"
+                )
+            if clip.start < 0 or clip.source_in < 0 or clip.duration < MIN_CLIP_DURATION_SEC:
+                raise TimelineError(f"Clip has invalid timing values: {clip.id}")
+            _validate_audio_properties(clip.volume, clip.fade_in, clip.fade_out, clip.duration)
+            clip.keyframes = _normalize_volume_keyframes(clip.kind, clip.duration, clip.keyframes)
+            if clip.kind not in {"audio", "voice"} and (
+                clip.volume != 1.0 or clip.fade_in != 0.0 or clip.fade_out != 0.0
+            ):
+                raise TimelineError("Audio properties are only supported on audio and voice clips")
+            _validate_character_transform(
+                clip.kind, clip.position_x, clip.position_y, clip.scale, clip.rotation_deg
+            )
+
+    @property
+    def duration_sec(self) -> float:
+        return max((clip.end for clip in self.clips), default=0.0)
+
+    def get_track(self, track_id: str) -> TimelineTrack | None:
+        return next((track for track in self.tracks if track.id == track_id), None)
+
+    def get_clip(self, clip_id: str) -> TimelineClip | None:
+        return next((clip for clip in self.clips if clip.id == clip_id), None)
+
+    def clips_for_track(self, track_id: str) -> list[TimelineClip]:
+        return sorted(
+            (clip for clip in self.clips if clip.track_id == track_id),
+            key=lambda clip: (clip.start, clip.id),
+        )
+
+    def next_clip_after(self, clip_id: str) -> TimelineClip | None:
+        """Return the next enabled clip on the same track without crossing overlaps."""
+        current = self.get_clip(clip_id)
+        if current is None:
+            return None
+        candidates = (
+            clip for clip in self.clips
+            if clip.id != current.id
+            and clip.track_id == current.track_id
+            and clip.kind == current.kind
+            and clip.enabled
+            and clip.start >= current.end - 1e-6
+        )
+        return min(candidates, key=lambda clip: (clip.start, clip.id), default=None)
+
+    def add_track(self, name: str, kind: str) -> TimelineTrack:
+        if kind not in TRACK_KINDS:
+            raise TimelineError(f"Unsupported timeline track kind: {kind}")
+        if not name.strip():
+            raise TimelineError("Timeline track name must not be empty")
+        track = TimelineTrack.create(name, kind)
+        self.tracks.append(track)
+        return track
+
+    def remove_track(self, track_id: str, *, remove_clips: bool = False) -> bool:
+        track = self.get_track(track_id)
+        if track is None:
+            return False
+        linked = [clip for clip in self.clips if clip.track_id == track_id]
+        if linked and not remove_clips:
+            raise TimelineError("Track still contains clips; remove clips or use remove_clips=True")
+        self.clips = [clip for clip in self.clips if clip.track_id != track_id]
+        self.tracks = [item for item in self.tracks if item.id != track_id]
+        return True
+
+    def add_clip(
+        self,
+        track_id: str,
+        kind: str,
+        name: str,
+        duration: float,
+        *,
+        start: float = 0.0,
+        source_in: float = 0.0,
+        asset_id: str | None = None,
+        script_line_id: str | None = None,
+        auto_generated: bool = False,
+        volume: float = 1.0,
+        fade_in: float = 0.0,
+        fade_out: float = 0.0,
+        position_x: float | None = None,
+        position_y: float | None = None,
+        scale: float = 1.0,
+        rotation_deg: float = 0.0,
+    ) -> TimelineClip:
+        track = self.get_track(track_id)
+        if track is None:
+            raise TimelineError(f"Unknown timeline track: {track_id}")
+        if kind not in CLIP_KINDS or kind not in TRACK_CLIP_KINDS[track.kind]:
+            raise TimelineError(f"Clip kind {kind!r} is not supported on {track.kind} tracks")
+        start_value = _number(start, "clip start")
+        duration_value = _number(duration, "clip duration")
+        source_value = _number(source_in, "clip source_in")
+        if start_value < 0 or source_value < 0:
+            raise TimelineError("Clip start and source_in cannot be negative")
+        if duration_value < MIN_CLIP_DURATION_SEC:
+            raise TimelineError(f"Clip duration must be at least {MIN_CLIP_DURATION_SEC} seconds")
+        if asset_id is None and script_line_id is None:
+            raise TimelineError("Timeline clip must reference an asset or a script line")
+        if not isinstance(auto_generated, bool):
+            raise TimelineError("Timeline clip auto_generated flag must be a boolean")
+        if not name.strip():
+            raise TimelineError("Timeline clip name must not be empty")
+        volume_value = _number(volume, "clip volume")
+        fade_in_value = _number(fade_in, "clip fade_in")
+        fade_out_value = _number(fade_out, "clip fade_out")
+        _validate_audio_properties(volume_value, fade_in_value, fade_out_value, duration_value)
+        if kind not in {"audio", "voice"} and (
+            volume_value != 1.0 or fade_in_value != 0.0 or fade_out_value != 0.0
+        ):
+            raise TimelineError("Audio properties are only supported on audio and voice clips")
+        (
+            position_x_value,
+            position_y_value,
+            scale_value,
+            rotation_value,
+        ) = _validate_character_transform(kind, position_x, position_y, scale, rotation_deg)
+        clip = TimelineClip(
+            id=uuid.uuid4().hex,
+            track_id=track_id,
+            kind=kind,
+            name=name.strip(),
+            start=start_value,
+            duration=duration_value,
+            source_in=source_value,
+            asset_id=asset_id,
+            script_line_id=script_line_id,
+            auto_generated=auto_generated,
+            volume=volume_value,
+            fade_in=fade_in_value,
+            fade_out=fade_out_value,
+            position_x=position_x_value,
+            position_y=position_y_value,
+            scale=scale_value,
+            rotation_deg=rotation_value,
+        )
+        self.clips.append(clip)
+        return clip
+
+    def upsert_voice_clip(
+        self,
+        preferred_track_id: str,
+        name: str,
+        duration: float,
+        *,
+        start: float,
+        asset_id: str,
+        script_line_id: str,
+    ) -> tuple[TimelineClip, bool]:
+        """Create a generated voice clip, but never overwrite an existing edit.
+
+        A valid generated clip may have been moved, trimmed, or renamed by the
+        user. Reopening/reconciling the script must preserve that timeline edit.
+        Only its source asset reference is refreshed if the cached WAV changed.
+        """
+        existing = next(
+            (
+                clip for clip in self.clips
+                if clip.kind == "voice" and clip.script_line_id == script_line_id
+            ),
+            None,
+        )
+        if existing is not None:
+            changed = existing.asset_id != asset_id
+            if changed:
+                existing.asset_id = asset_id
+            if existing.auto_generated:
+                start_value = _number(start, "clip start")
+                duration_value = _number(duration, "clip duration")
+                if start_value < 0 or duration_value < MIN_CLIP_DURATION_SEC:
+                    raise TimelineError("Generated voice timing is invalid")
+                changed = changed or (
+                    existing.name != name
+                    or existing.start != start_value
+                    or existing.duration != duration_value
+                    or existing.source_in != 0.0
+                )
+                existing.name = name.strip()
+                existing.start = start_value
+                existing.duration = duration_value
+                existing.source_in = 0.0
+            return existing, changed
+
+        created = self.add_clip(
+            preferred_track_id,
+            "voice",
+            name,
+            duration,
+            start=start,
+            asset_id=asset_id,
+            script_line_id=script_line_id,
+            auto_generated=True,
+        )
+        return created, True
+
+    def upsert_script_subtitle_clip(
+        self,
+        preferred_track_id: str,
+        name: str,
+        duration: float,
+        *,
+        start: float,
+        script_line_id: str,
+    ) -> tuple[TimelineClip, bool]:
+        """Create a script-linked subtitle once and preserve subsequent timeline edits."""
+        existing = next(
+            (
+                clip for clip in self.clips
+                if clip.kind == "text" and clip.script_line_id == script_line_id
+            ),
+            None,
+        )
+        if existing is not None:
+            if not existing.auto_generated:
+                return existing, False
+            start_value = _number(start, "clip start")
+            duration_value = _number(duration, "clip duration")
+            if start_value < 0 or duration_value < MIN_CLIP_DURATION_SEC:
+                raise TimelineError("Generated subtitle timing is invalid")
+            changed = (
+                existing.name != name
+                or existing.start != start_value
+                or existing.duration != duration_value
+                or existing.source_in != 0.0
+            )
+            existing.name = name.strip()
+            existing.start = start_value
+            existing.duration = duration_value
+            existing.source_in = 0.0
+            return existing, changed
+
+        created = self.add_clip(
+            preferred_track_id,
+            "text",
+            name,
+            duration,
+            start=start,
+            script_line_id=script_line_id,
+            auto_generated=True,
+        )
+        return created, True
+
+    @staticmethod
+    def _snap(value: float, snap_seconds: float | None) -> float:
+        if snap_seconds is None or snap_seconds <= 0:
+            return value
+        return round(value / snap_seconds) * snap_seconds
+
+    def move_clips(
+        self, moves: dict[str, tuple[float, str | None]]
+    ) -> list[TimelineClip]:
+        """Move several clips atomically, preserving state if any move is invalid."""
+        if not isinstance(moves, dict) or not moves:
+            return []
+        validated: dict[str, tuple[TimelineClip, float, TimelineTrack]] = {}
+        for clip_id, destination in moves.items():
+            clip = self.get_clip(clip_id)
+            if clip is None:
+                raise TimelineError(f"Unknown timeline clip: {clip_id}")
+            if not isinstance(destination, (tuple, list)) or len(destination) != 2:
+                raise TimelineError("Each clip move must contain start and track_id")
+            start = _number(destination[0], "clip start")
+            if start < 0:
+                raise TimelineError("Clip start cannot be negative")
+            source_track = self.get_track(clip.track_id)
+            destination_track = self.get_track(destination[1] or clip.track_id)
+            if source_track is None or destination_track is None:
+                raise TimelineError("Source or destination track does not exist")
+            if source_track.locked or destination_track.locked:
+                raise TimelineError("Locked tracks cannot be moved")
+            if clip.kind not in TRACK_CLIP_KINDS[destination_track.kind]:
+                raise TimelineError("Clip cannot be moved to a track of a different kind")
+            validated[clip_id] = (clip, start, destination_track)
+
+        moved = []
+        for clip, start, track in validated.values():
+            clip.start = start
+            clip.track_id = track.id
+            clip.auto_generated = False
+            moved.append(clip)
+        return moved
+
+    def _expand_grouped_clip_ids(self, clip_ids) -> set[str]:
+        """Include every member of a selected group and reject stale IDs."""
+        selected_ids = {str(clip_id) for clip_id in clip_ids}
+        known_ids = {clip.id for clip in self.clips}
+        unknown_ids = selected_ids - known_ids
+        if unknown_ids:
+            raise TimelineError(f"Unknown timeline clip: {sorted(unknown_ids)[0]}")
+        selected_group_ids = {
+            clip.group_id for clip in self.clips
+            if clip.id in selected_ids and clip.group_id is not None
+        }
+        return selected_ids | {
+            clip.id for clip in self.clips
+            if clip.group_id is not None and clip.group_id in selected_group_ids
+        }
+
+    def group_clips(self, clip_ids) -> list[TimelineClip]:
+        """Persistently group selected clips; selecting one member expands its group."""
+        selected_ids = self._expand_grouped_clip_ids(clip_ids)
+        if len(selected_ids) < 2:
+            raise TimelineError("At least two clips are required to create a group")
+        selected = [clip for clip in self.clips if clip.id in selected_ids]
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+        group_id = uuid.uuid4().hex
+        for clip in selected:
+            clip.group_id = group_id
+        return selected
+
+    def ungroup_clips(self, clip_ids) -> list[TimelineClip]:
+        """Ungroup selected clips and all members of any group they touch."""
+        selected_ids = self._expand_grouped_clip_ids(clip_ids)
+        selected = [
+            clip for clip in self.clips
+            if clip.id in selected_ids and clip.group_id is not None
+        ]
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+        for clip in selected:
+            clip.group_id = None
+        return selected
+
+    def duplicate_clips(
+        self,
+        clip_ids,
+        *,
+        offset_seconds: float | None = None,
+    ) -> list[TimelineClip]:
+        """Duplicate clips atomically, preserving edits and group relationships.
+
+        By default the copy is placed immediately after the selected time span.
+        A selected member duplicates its complete group so grouping is never
+        silently broken by a normal duplicate operation.
+        """
+        selected_ids = self._expand_grouped_clip_ids(clip_ids)
+        if not selected_ids:
+            return []
+        selected = [clip for clip in self.clips if clip.id in selected_ids]
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+        span_start = min(clip.start for clip in selected)
+        span_end = max(clip.end for clip in selected)
+        offset = (
+            span_end - span_start
+            if offset_seconds is None
+            else _number(offset_seconds, "duplicate offset")
+        )
+        if offset < 0.0:
+            raise TimelineError("Duplicate offset cannot be negative")
+
+        duplicated = []
+        duplicated_groups: dict[str, str] = {}
+        for clip in selected:
+            group_id = None
+            if clip.group_id is not None:
+                group_id = duplicated_groups.setdefault(
+                    clip.group_id, uuid.uuid4().hex
+                )
+            duplicated.append(replace(
+                clip,
+                id=uuid.uuid4().hex,
+                name=f"{clip.name} コピー",
+                start=_number(clip.start + offset, "duplicate clip start"),
+                group_id=group_id,
+                keyframes=[dict(item) for item in clip.keyframes],
+                auto_generated=False,
+            ))
+        self.clips.extend(duplicated)
+        return duplicated
+
+    def move_clip(
+        self,
+        clip_id: str,
+        start: float,
+        *,
+        track_id: str | None = None,
+        snap_seconds: float | None = 0.1,
+    ) -> TimelineClip:
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        new_start = self._snap(_number(start, "clip start"), snap_seconds)
+        if new_start < 0:
+            raise TimelineError("Clip start cannot be negative")
+        destination_track = self.get_track(track_id or clip.track_id)
+        if destination_track is None:
+            raise TimelineError(f"Unknown timeline track: {track_id}")
+        if clip.kind not in TRACK_CLIP_KINDS[destination_track.kind]:
+            raise TimelineError("Clip cannot be moved to a track of a different kind")
+        clip.start = new_start
+        clip.track_id = destination_track.id
+        clip.auto_generated = False
+        return clip
+
+    def trim_clip(
+        self,
+        clip_id: str,
+        *,
+        source_in: float | None = None,
+        duration: float | None = None,
+    ) -> TimelineClip:
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        new_source_in = clip.source_in if source_in is None else _number(source_in, "clip source_in")
+        new_duration = clip.duration if duration is None else _number(duration, "clip duration")
+        if new_source_in < 0:
+            raise TimelineError("Clip source_in cannot be negative")
+        if new_duration < MIN_CLIP_DURATION_SEC:
+            raise TimelineError(f"Clip duration must be at least {MIN_CLIP_DURATION_SEC} seconds")
+        clip.source_in = new_source_in
+        clip.duration = new_duration
+        clip.auto_generated = False
+        # A shorter trim must not leave an invalid fade outside the new clip bounds.
+        clip.fade_in = min(clip.fade_in, new_duration)
+        clip.fade_out = min(clip.fade_out, new_duration)
+        clip.keyframes = [item for item in clip.keyframes if item["time"] <= new_duration + 1e-9]
+        return clip
+
+    def slip_clips(self, source_ins: dict[str, float]) -> list[TimelineClip]:
+        """Atomically adjust source in-points without moving or resizing clips.
+
+        A slip edit changes which part of the source media is visible while
+        preserving each clip's timeline start and duration.
+        """
+        if not isinstance(source_ins, dict) or not source_ins:
+            return []
+        validated: dict[str, tuple[TimelineClip, float]] = {}
+        for clip_id, source_in in source_ins.items():
+            clip = self.get_clip(clip_id)
+            if clip is None:
+                raise TimelineError(f"Unknown timeline clip: {clip_id}")
+            new_source_in = _number(source_in, "clip source_in")
+            if new_source_in < 0.0:
+                raise TimelineError("Clip source_in cannot be negative")
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+            validated[clip_id] = (clip, new_source_in)
+
+        slipped: list[TimelineClip] = []
+        for clip, new_source_in in validated.values():
+            clip.source_in = new_source_in
+            clip.auto_generated = False
+            slipped.append(clip)
+        return slipped
+
+    def roll_edit(
+        self,
+        left_clip_id: str,
+        right_clip_id: str,
+        delta_seconds: float,
+    ) -> tuple[TimelineClip, TimelineClip]:
+        """Move the cut between two adjacent clips without changing sequence length.
+
+        The left clip grows by delta_seconds. The right clip moves by the same
+        amount, shrinks by that amount, and advances its source in-point so its
+        source out-point remains unchanged. All validation happens before any
+        clip is mutated.
+        """
+        if left_clip_id == right_clip_id:
+            raise TimelineError("Roll edit requires two different clips")
+        left = self.get_clip(left_clip_id)
+        right = self.get_clip(right_clip_id)
+        if left is None or right is None:
+            raise TimelineError("Roll edit references an unknown clip")
+        if left.track_id != right.track_id:
+            raise TimelineError("Roll edit clips must be on the same track")
+        track = self.get_track(left.track_id)
+        if track is None:
+            raise TimelineError("Roll edit track no longer exists")
+        if track.locked:
+            raise TimelineError(f"Track is locked: {track.name}")
+
+        tolerance = max(1e-6, 0.5 / max(1.0, self.frame_rate))
+        if abs(right.start - left.end) > tolerance:
+            raise TimelineError("Roll edit requires adjacent clips with a shared cut")
+
+        delta = _number(delta_seconds, "roll edit delta")
+        new_left_duration = left.duration + delta
+        new_right_start = right.start + delta
+        new_right_duration = right.duration - delta
+        new_right_source_in = right.source_in + delta
+        if new_left_duration < MIN_CLIP_DURATION_SEC:
+            raise TimelineError("Roll edit would make the left clip too short")
+        if new_right_duration < MIN_CLIP_DURATION_SEC:
+            raise TimelineError("Roll edit would make the right clip too short")
+        if new_right_start < 0.0:
+            raise TimelineError("Roll edit would move the right clip before zero")
+        if new_right_source_in < 0.0:
+            raise TimelineError("Roll edit would move the right source in-point before zero")
+
+        new_left_fade_in = min(left.fade_in, new_left_duration)
+        new_left_fade_out = min(left.fade_out, new_left_duration)
+        new_right_fade_in = min(right.fade_in, new_right_duration)
+        new_right_fade_out = min(right.fade_out, new_right_duration)
+
+        left.duration = new_left_duration
+        left.fade_in = new_left_fade_in
+        left.fade_out = new_left_fade_out
+        left.auto_generated = False
+        right.start = new_right_start
+        right.duration = new_right_duration
+        right.source_in = new_right_source_in
+        right.fade_in = new_right_fade_in
+        right.fade_out = new_right_fade_out
+        right.auto_generated = False
+        return left, right
+
+    def set_audio_properties(
+        self,
+        clip_id: str,
+        *,
+        volume: float | None = None,
+        fade_in: float | None = None,
+        fade_out: float | None = None,
+    ) -> TimelineClip:
+        """Set non-destructive preview gain and edge fades for an audio clip."""
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        track = self.get_track(clip.track_id)
+        if clip.kind not in {"audio", "voice"} or track is None or track.kind != "audio":
+            raise TimelineError("Audio properties require an audio or voice clip on an audio track")
+        new_volume = clip.volume if volume is None else _number(volume, "clip volume")
+        new_fade_in = clip.fade_in if fade_in is None else _number(fade_in, "clip fade_in")
+        new_fade_out = clip.fade_out if fade_out is None else _number(fade_out, "clip fade_out")
+        _validate_audio_properties(new_volume, new_fade_in, new_fade_out, clip.duration)
+        clip.volume = new_volume
+        clip.fade_in = new_fade_in
+        clip.fade_out = new_fade_out
+        clip.auto_generated = False
+        return clip
+
+    def set_keyframe(
+        self, clip_id: str, local_time: float, value: float, *, interpolation: str = "linear"
+    ) -> dict[str, Any]:
+        """Add or replace a frame-snapped volume keyframe relative to clip start."""
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        track = self.get_track(clip.track_id)
+        if clip.kind not in {"audio", "voice"} or track is None or track.kind != "audio":
+            raise TimelineError("Volume keyframes require an audio or voice clip on an audio track")
+        if not isinstance(interpolation, str) or interpolation not in KEYFRAME_INTERPOLATIONS:
+            raise TimelineError(f"Unsupported keyframe interpolation: {interpolation}")
+        requested_time = _number(local_time, "keyframe time")
+        if not 0.0 <= requested_time <= clip.duration:
+            raise TimelineError("Keyframe time must be within the clip duration")
+        key_value = _number(value, "keyframe value")
+        if not 0.0 <= key_value <= 1.0:
+            raise TimelineError("Volume keyframe value must be between 0 and 1")
+        key_time = min(clip.duration, max(0.0, round(requested_time * self.frame_rate) / self.frame_rate))
+        clip.keyframes = [item for item in clip.keyframes if abs(item["time"] - key_time) > 1e-9]
+        keyframe = {
+            "property": "volume", "time": key_time,
+            "value": key_value, "interpolation": interpolation,
+        }
+        clip.keyframes.append(keyframe)
+        clip.keyframes.sort(key=lambda item: item["time"])
+        clip.auto_generated = False
+        return dict(keyframe)
+
+    def remove_keyframe(
+        self, clip_id: str, local_time: float, *, tolerance: float | None = None
+    ) -> bool:
+        """Remove the nearest keyframe when it is within the supplied tolerance."""
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        if clip.kind not in {"audio", "voice"}:
+            raise TimelineError("Volume keyframes require an audio or voice clip")
+        sample_time = _number(local_time, "keyframe time")
+        limit = max(1e-6, 0.5 / self.frame_rate) if tolerance is None else _number(
+            tolerance, "keyframe removal tolerance"
+        )
+        if limit < 0.0:
+            raise TimelineError("Keyframe removal tolerance cannot be negative")
+        if not clip.keyframes:
+            return False
+        nearest = min(clip.keyframes, key=lambda item: abs(item["time"] - sample_time))
+        if abs(nearest["time"] - sample_time) > limit:
+            return False
+        clip.keyframes.remove(nearest)
+        clip.auto_generated = False
+        return True
+
+    def set_character_transform(
+        self,
+        clip_id: str,
+        *,
+        position_x: float | None = None,
+        position_y: float | None = None,
+        scale: float = 1.0,
+        rotation_deg: float = 0.0,
+    ) -> TimelineClip:
+        """Set normalized stage position, relative size, and rotation on a character."""
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        if clip.kind != "character":
+            raise TimelineError("Visual transforms require a character clip")
+        (
+            clip.position_x,
+            clip.position_y,
+            clip.scale,
+            clip.rotation_deg,
+        ) = _validate_character_transform(
+            clip.kind, position_x, position_y, scale, rotation_deg
+        )
+        return clip
+
+    def split_clip(self, clip_id: str, at_seconds: float) -> tuple[TimelineClip, TimelineClip]:
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        split_at = _number(at_seconds, "split time")
+        if not clip.start + MIN_CLIP_DURATION_SEC <= split_at <= clip.end - MIN_CLIP_DURATION_SEC:
+            raise TimelineError("Split point must leave at least 0.05 seconds on both sides")
+        left_duration = split_at - clip.start
+        original_keyframes = [dict(item) for item in clip.keyframes]
+        split_local_time = split_at - clip.start
+        split_volume = clip.keyframed_value("volume", split_local_time)
+        preceding_keyframe = next(
+            (
+                item for item in reversed(original_keyframes)
+                if item["time"] <= split_local_time + 1e-9
+            ),
+            None,
+        )
+        split_interpolation = (
+            preceding_keyframe["interpolation"]
+            if preceding_keyframe is not None else "linear"
+        )
+        left_keyframes: list[dict[str, Any]] = []
+        right_keyframes: list[dict[str, Any]] = []
+        if original_keyframes:
+            left_keyframes = [
+                dict(item) for item in original_keyframes
+                if item["time"] < left_duration - 1e-9
+            ]
+            left_keyframes.append({
+                "property": "volume", "time": left_duration,
+                "value": split_volume, "interpolation": "linear",
+            })
+            right_keyframes = [{
+                "property": "volume", "time": 0.0,
+                "value": split_volume, "interpolation": split_interpolation,
+            }]
+            right_keyframes.extend(
+                {**item, "time": item["time"] - left_duration}
+                for item in original_keyframes
+                if item["time"] > left_duration + 1e-9
+            )
+        right = TimelineClip(
+            id=uuid.uuid4().hex,
+            track_id=clip.track_id,
+            kind=clip.kind,
+            name=f"{clip.name} (2)",
+            start=split_at,
+            duration=clip.duration - left_duration,
+            source_in=clip.source_in + left_duration,
+            asset_id=clip.asset_id,
+            script_line_id=clip.script_line_id,
+            group_id=clip.group_id,
+            auto_generated=False,
+            enabled=clip.enabled,
+            volume=clip.volume,
+            fade_in=0.0,
+            fade_out=min(clip.fade_out, clip.duration - left_duration),
+            position_x=clip.position_x,
+            position_y=clip.position_y,
+            scale=clip.scale,
+            rotation_deg=clip.rotation_deg,
+            keyframes=right_keyframes,
+        )
+        clip.duration = left_duration
+        clip.keyframes = left_keyframes
+        clip.auto_generated = False
+        clip.fade_in = min(clip.fade_in, left_duration)
+        clip.fade_out = 0.0
+        self.clips.append(right)
+        return clip, right
+
+    def ripple_delete_clips(self, clip_ids: list[str] | set[str] | tuple[str, ...]) -> list[str]:
+        """Remove clips and close their time ranges on each affected unlocked track.
+
+        Selected intervals on a track are merged before following clips move,
+        preventing overlapping selections from double-counting deleted time.
+        """
+        selected_ids = {str(clip_id) for clip_id in clip_ids}
+        selected = [clip for clip in self.clips if clip.id in selected_ids]
+        if not selected:
+            return []
+        by_track: dict[str, list[tuple[float, float]]] = {}
+        for clip in selected:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+            by_track.setdefault(track.id, []).append((clip.start, clip.end))
+
+        merged_by_track: dict[str, list[tuple[float, float]]] = {}
+        for track_id, intervals in by_track.items():
+            merged: list[list[float]] = []
+            for start, end in sorted(intervals):
+                if merged and start <= merged[-1][1] + 1e-9:
+                    merged[-1][1] = max(merged[-1][1], end)
+                else:
+                    merged.append([start, end])
+            merged_by_track[track_id] = [(start, end) for start, end in merged]
+
+        deleted_ids = {clip.id for clip in selected}
+        for clip in self.clips:
+            intervals = merged_by_track.get(clip.track_id)
+            if not intervals or clip.id in deleted_ids:
+                continue
+            shift = sum(end - start for start, end in intervals if end <= clip.start + 1e-9)
+            if shift > 0.0:
+                clip.start = max(0.0, clip.start - shift)
+                clip.auto_generated = False
+
+        self.clips = [clip for clip in self.clips if clip.id not in deleted_ids]
+        return [clip.id for clip in selected]
+
+    def remove_clip(self, clip_id: str) -> bool:
+        if self.get_clip(clip_id) is None:
+            return False
+        self.clips = [clip for clip in self.clips if clip.id != clip_id]
+        return True

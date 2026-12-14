@@ -224,7 +224,28 @@ def _read_resampled_stereo(
 def _clip_envelope(clip: TimelineClip, local_frames: np.ndarray, sample_rate: int) -> np.ndarray:
     elapsed = local_frames.astype(np.float64) / sample_rate
     remaining = np.maximum(0.0, clip.duration - elapsed)
-    envelope = np.full(local_frames.shape, clip.volume, dtype=np.float32)
+    if clip.keyframes:
+        curve_times = np.clip(elapsed, 0.0, clip.duration)
+        keyframes = sorted(clip.keyframes, key=lambda item: item["time"])
+        key_times = np.asarray([item["time"] for item in keyframes], dtype=np.float64)
+        key_values = np.asarray([item["value"] for item in keyframes], dtype=np.float64)
+        envelope = np.interp(curve_times, key_times, key_values).astype(np.float32)
+        for left, right in zip(keyframes, keyframes[1:]):
+            segment = (curve_times >= left["time"]) & (curve_times <= right["time"])
+            if not np.any(segment):
+                continue
+            if left["interpolation"] == "hold":
+                envelope[segment] = float(left["value"])
+            elif left["interpolation"] == "ease_in_out":
+                amount = (curve_times[segment] - left["time"]) / (
+                    right["time"] - left["time"]
+                )
+                eased = amount * amount * (3.0 - 2.0 * amount)
+                envelope[segment] = (
+                    left["value"] + (right["value"] - left["value"]) * eased
+                ).astype(np.float32)
+    else:
+        envelope = np.full(local_frames.shape, clip.volume, dtype=np.float32)
     if clip.fade_in > 0.0:
         envelope *= np.minimum(1.0, elapsed / clip.fade_in).astype(np.float32)
     if clip.fade_out > 0.0:

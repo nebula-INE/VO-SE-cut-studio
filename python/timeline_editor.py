@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, QSize, QRectF, Signal, QSignalBlocker
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QDoubleSpinBox,
     QHBoxLayout,
@@ -404,6 +405,16 @@ class TimelineCanvas(QWidget):
             painter.setPen(QPen(color.lighter(175), 2))
             painter.drawLine(rect.left() + 4, rect.top() + 8, rect.left() + 4, rect.bottom() - 8)
             painter.drawLine(rect.right() - 4, rect.top() + 8, rect.right() - 4, rect.bottom() - 8)
+            for keyframe in clip.keyframes:
+                marker_x = self.LABEL_WIDTH + (
+                    clip.start + float(keyframe["time"])
+                ) * self.pixels_per_second
+                marker_y = rect.bottom() - 11
+                painter.setBrush(QColor("#ffd166"))
+                painter.setPen(QPen(QColor("#302b1d"), 1))
+                painter.drawEllipse(
+                    int(round(marker_x)) - 4, int(round(marker_y)) - 4, 8, 8
+                )
 
         playhead_x = self.LABEL_WIDTH + self.playhead_seconds * self.pixels_per_second
         painter.setPen(QPen(QColor("#ff997f"), 2))
@@ -888,6 +899,27 @@ class TimelineEditorWidget(QWidget):
         self.fade_out_spinbox.setSuffix(" s")
         self.fade_out_spinbox.setFixedWidth(82)
 
+        self.keyframe_value_spinbox = QDoubleSpinBox()
+        self.keyframe_value_spinbox.setRange(0.0, 100.0)
+        self.keyframe_value_spinbox.setDecimals(0)
+        self.keyframe_value_spinbox.setSingleStep(5.0)
+        self.keyframe_value_spinbox.setSuffix("%")
+        self.keyframe_value_spinbox.setFixedWidth(76)
+        self.keyframe_interpolation_combo = QComboBox()
+        self.keyframe_interpolation_combo.addItem("直線", "linear")
+        self.keyframe_interpolation_combo.addItem("保持", "hold")
+        self.keyframe_interpolation_combo.addItem("イーズ", "ease_in_out")
+        self.add_keyframe_button = QPushButton("＋ キー追加")
+        self.remove_keyframe_button = QPushButton("キー削除")
+        self.keyframe_count_label = QLabel("キー: 0")
+        for control in (
+            self.keyframe_value_spinbox,
+            self.keyframe_interpolation_combo,
+            self.add_keyframe_button,
+            self.remove_keyframe_button,
+        ):
+            control.setEnabled(False)
+
         self.auto_character_position_checkbox = QCheckBox("自動配置")
         self.position_x_spinbox = QDoubleSpinBox()
         self.position_x_spinbox.setRange(0.0, 100.0)
@@ -988,7 +1020,19 @@ class TimelineEditorWidget(QWidget):
         character_controls.addWidget(self.character_rotation_spinbox)
         character_controls.addStretch(1)
 
+        keyframe_controls = QHBoxLayout()
+        keyframe_controls.addWidget(QLabel("音量キーフレーム"))
+        keyframe_controls.addWidget(QLabel("値"))
+        keyframe_controls.addWidget(self.keyframe_value_spinbox)
+        keyframe_controls.addWidget(QLabel("補間"))
+        keyframe_controls.addWidget(self.keyframe_interpolation_combo)
+        keyframe_controls.addWidget(self.add_keyframe_button)
+        keyframe_controls.addWidget(self.remove_keyframe_button)
+        keyframe_controls.addWidget(self.keyframe_count_label)
+        keyframe_controls.addStretch(1)
+
         layout.addLayout(audio_controls)
+        layout.addLayout(keyframe_controls)
         layout.addLayout(character_controls)
         layout.addWidget(self.scroll, stretch=1)
 
@@ -1034,6 +1078,8 @@ class TimelineEditorWidget(QWidget):
         self.ripple_delete_button.clicked.connect(self.ripple_delete_selected)
         self.track_lock_button.clicked.connect(self.toggle_selected_track_lock)
         self.changed.connect(self._capture_history)
+        self.add_keyframe_button.clicked.connect(self.add_keyframe_at_playhead)
+        self.remove_keyframe_button.clicked.connect(self.remove_keyframe_at_playhead)
         self.volume_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_in_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_out_spinbox.valueChanged.connect(self._apply_audio_controls)
@@ -1204,6 +1250,10 @@ class TimelineEditorWidget(QWidget):
         return self.canvas.playhead_seconds
 
     def _on_playhead_changed(self, seconds: float) -> None:
+        self._sync_keyframe_controls(
+            self.model.get_clip(self.selected_clip_id or ""),
+            self.volume_spinbox.isEnabled(),
+        )
         self.playhead_changed.emit(seconds)
 
     def _on_track_selection_changed(self, track_id: str) -> None:
@@ -1252,6 +1302,7 @@ class TimelineEditorWidget(QWidget):
             self.ripple_delete_button.setEnabled(False)
             self._sync_audio_controls(None, False)
             self._sync_character_controls(None, False)
+            self._sync_keyframe_controls(None, False)
             return
 
         unlocked = [
@@ -1272,6 +1323,7 @@ class TimelineEditorWidget(QWidget):
             self.ripple_delete_button.setEnabled(bool(unlocked))
             self._sync_audio_controls(None, False)
             self._sync_character_controls(None, False)
+            self._sync_keyframe_controls(None, False)
             return
 
         track = self.model.get_track(clip.track_id)
@@ -1288,6 +1340,11 @@ class TimelineEditorWidget(QWidget):
         )
         self._sync_character_controls(
             clip, not locked and clip.kind == "character"
+        )
+        self._sync_keyframe_controls(
+            clip,
+            not locked and track is not None and track.kind == "audio"
+            and clip.kind in {"audio", "voice"},
         )
 
     def _sync_audio_controls(self, clip: TimelineClip | None, enabled: bool) -> None:
@@ -1365,6 +1422,76 @@ class TimelineEditorWidget(QWidget):
         self.canvas.update()
         self.changed.emit()
 
+    def _sync_keyframe_controls(
+        self, clip: TimelineClip | None, enabled: bool
+    ) -> None:
+        local_time = self.playhead_seconds - clip.start if clip is not None else -1.0
+        in_clip = clip is not None and -1e-9 <= local_time <= clip.duration + 1e-9
+        editable = bool(enabled and in_clip)
+        blockers = [
+            QSignalBlocker(self.keyframe_value_spinbox),
+            QSignalBlocker(self.keyframe_interpolation_combo),
+        ]
+        self.keyframe_value_spinbox.setEnabled(editable)
+        self.keyframe_interpolation_combo.setEnabled(editable)
+        self.add_keyframe_button.setEnabled(editable)
+        if clip is None:
+            self.keyframe_value_spinbox.setValue(100.0)
+            self.keyframe_count_label.setText("キー: 0")
+            self.remove_keyframe_button.setEnabled(False)
+        else:
+            sample_time = min(max(0.0, local_time), clip.duration)
+            self.keyframe_value_spinbox.setValue(
+                clip.keyframed_value("volume", sample_time) * 100.0
+            )
+            self.keyframe_count_label.setText(f"キー: {len(clip.keyframes)}")
+            tolerance = max(1e-6, 0.5 / self.model.frame_rate)
+            has_nearby = any(
+                abs(item["time"] - sample_time) <= tolerance
+                for item in clip.keyframes
+            )
+            self.remove_keyframe_button.setEnabled(editable and has_nearby)
+        del blockers
+
+    def add_keyframe_at_playhead(self) -> None:
+        clip = self.model.get_clip(self.selected_clip_id or "")
+        track = self.model.get_track(clip.track_id) if clip is not None else None
+        if (
+            clip is None or track is None or track.locked
+            or track.kind != "audio" or clip.kind not in {"audio", "voice"}
+        ):
+            self.status_label.setText("音量キーフレームを追加する音声クリップを1つ選択してください")
+            return
+        local_time = self.playhead_seconds - clip.start
+        if not -1e-9 <= local_time <= clip.duration + 1e-9:
+            self.status_label.setText("再生ヘッドを選択クリップの範囲内に移動してください")
+            return
+        try:
+            self.model.set_keyframe(
+                clip.id,
+                min(max(0.0, local_time), clip.duration),
+                self.keyframe_value_spinbox.value() / 100.0,
+                interpolation=str(self.keyframe_interpolation_combo.currentData()),
+            )
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        self.canvas.update()
+        self.commit_external_edit()
+        self.status_label.setText("音量キーフレームを追加・更新しました")
+
+    def remove_keyframe_at_playhead(self) -> None:
+        clip = self.model.get_clip(self.selected_clip_id or "")
+        if clip is None:
+            return
+        local_time = self.playhead_seconds - clip.start
+        if not self.model.remove_keyframe(clip.id, local_time):
+            self.status_label.setText("再生ヘッド付近にキーフレームがありません")
+            return
+        self.canvas.update()
+        self.commit_external_edit()
+        self.status_label.setText("音量キーフレームを削除しました")
+
     def _apply_audio_controls(self, _value: float = 0.0) -> None:
         clip = self.model.get_clip(self.selected_clip_id or "")
         if clip is None or not self.volume_spinbox.isEnabled():
@@ -1420,6 +1547,10 @@ class TimelineEditorWidget(QWidget):
 
     def set_playhead(self, seconds: float) -> None:
         self.canvas.set_playhead(seconds)
+        self._sync_keyframe_controls(
+            self.model.get_clip(self.selected_clip_id or ""),
+            self.volume_spinbox.isEnabled(),
+        )
 
     def set_playback_state(self, playing: bool) -> None:
         self.playback_button.setText("Ⅱ 一時停止" if playing else "▶ 再生")

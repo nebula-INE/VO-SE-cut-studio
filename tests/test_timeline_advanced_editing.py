@@ -364,3 +364,55 @@ def test_slip_edit_clamps_all_selected_sources_at_zero_and_rejects_locked_tracks
         })
     assert first.source_in == pytest.approx(0.0)
     assert second.source_in == pytest.approx(0.75)
+
+
+
+def test_roll_edit_drag_moves_adjacent_cut_and_is_undoable(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    left = model.add_clip(
+        track.id, "video", "left", 2.0, start=1.0, source_in=0.5,
+        asset_id="left",
+    )
+    right = model.add_clip(
+        track.id, "video", "right", 2.0, start=3.0, source_in=4.0,
+        asset_id="right",
+    )
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 500)
+    editor.roll_edit_checkbox.setChecked(True)
+
+    rect = editor.canvas._clip_rect(left)
+    assert rect is not None
+    x = rect.right() - 2.0
+    y = rect.center().y()
+    editor.canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress, x, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+    ))
+    assert editor.canvas._drag_mode == "roll"
+
+    editor.canvas.mouseMoveEvent(_mouse_event(
+        QEvent.Type.MouseMove, x + 36.0, y,
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+    ))
+    editor.canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease, x + 36.0, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+    ))
+
+    assert left.duration == pytest.approx(2.5)
+    assert right.start == pytest.approx(3.5)
+    assert right.duration == pytest.approx(1.5)
+    assert right.source_in == pytest.approx(4.5)
+    assert right.end == pytest.approx(5.0)
+    assert editor.undo_button.isEnabled()
+
+    editor.undo()
+    assert model.get_clip(left.id).duration == pytest.approx(2.0)
+    assert model.get_clip(right.id).start == pytest.approx(3.0)
+    assert model.get_clip(right.id).duration == pytest.approx(2.0)
+    assert model.get_clip(right.id).source_in == pytest.approx(4.0)
+
+    editor.close()
+    editor.deleteLater()

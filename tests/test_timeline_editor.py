@@ -176,6 +176,7 @@ def test_visual_transform_controls_support_video_and_remain_disabled_on_locked_t
 
     editor.canvas._set_selected_clip(video.id)
     assert editor.auto_character_position_checkbox.isEnabled()
+    editor.auto_character_position_checkbox.setChecked(False)
     editor.position_x_spinbox.setValue(25.0)
     assert video.position_x == pytest.approx(0.25)
 

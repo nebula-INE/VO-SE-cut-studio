@@ -111,8 +111,11 @@ def _normalize_clip_keyframes(kind: str, duration: float, keyframes: Any) -> lis
         for tangent_name in ("in_tangent", "out_tangent"):
             if tangent_name in item:
                 tangent = _number(item[tangent_name], f"keyframe {tangent_name}")
-                if abs(tangent) > 1000.0:
-                    raise TimelineError("Keyframe tangents must be between -1000 and 1000")
+                tangent_limit = 2.0 if property_name == "volume" else 1000.0
+                if abs(tangent) > tangent_limit:
+                    raise TimelineError(
+                        f"Keyframe tangents must be between -{tangent_limit:g} and {tangent_limit:g}"
+                    )
                 keyframe[tangent_name] = tangent
         normalized.append(keyframe)
     normalized.sort(key=lambda item: (item["time"], item["property"]))

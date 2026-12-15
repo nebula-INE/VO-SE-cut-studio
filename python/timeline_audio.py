@@ -24,7 +24,7 @@ def clip_volume_at(clip: TimelineClip, timeline_seconds: float) -> float:
     """
     elapsed = min(max(0.0, float(timeline_seconds) - clip.start), clip.duration)
     remaining = max(0.0, clip.duration - elapsed)
-    gain = clip.volume
+    gain = clip.keyframed_value("volume", elapsed)
     if clip.fade_in > 0.0:
         gain *= min(1.0, elapsed / clip.fade_in)
     if clip.fade_out > 0.0:

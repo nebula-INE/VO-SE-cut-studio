@@ -528,3 +528,49 @@ def test_external_inspector_edits_are_recorded_in_timeline_undo_history(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+
+def test_audio_volume_keyframe_controls_add_remove_and_undo(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "audio")
+    clip = model.add_clip(track.id, "audio", "music", 3.0, asset_id="music")
+    clip_id = clip.id
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selected_clip(clip_id)
+    editor.set_playhead(1.0)
+    assert editor.add_keyframe_button.isEnabled()
+    editor.keyframe_value_spinbox.setValue(35.0)
+    editor.keyframe_interpolation_combo.setCurrentIndex(2)
+    editor.add_keyframe_button.click()
+    keyframes = editor.model.get_clip(clip_id).keyframes
+    assert len(keyframes) == 1
+    assert keyframes[0]["time"] == pytest.approx(1.0)
+    assert keyframes[0]["value"] == pytest.approx(0.35)
+    assert keyframes[0]["interpolation"] == "ease_in_out"
+
+    editor.undo()
+    assert editor.model.get_clip(clip_id).keyframes == []
+    editor.redo()
+    assert len(editor.model.get_clip(clip_id).keyframes) == 1
+    editor.remove_keyframe_button.click()
+    assert editor.model.get_clip(clip_id).keyframes == []
+    editor.close()
+    editor.deleteLater()
+
+
+def test_audio_volume_keyframe_controls_disable_outside_clip_and_on_locked_track(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "audio")
+    clip = model.add_clip(track.id, "audio", "music", 2.0, start=1.0, asset_id="music")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._set_selected_clip(clip.id)
+    editor.set_playhead(0.5)
+    assert not editor.add_keyframe_button.isEnabled()
+    editor.set_playhead(1.5)
+    assert editor.add_keyframe_button.isEnabled()
+    track.locked = True
+    editor._on_selection_changed(clip.id)
+    assert not editor.add_keyframe_button.isEnabled()
+    editor.close()
+    editor.deleteLater()

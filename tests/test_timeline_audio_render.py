@@ -299,3 +299,26 @@ def test_mixdown_keeps_pcm_wav_path_without_ffmpeg(tmp_path, monkeypatch):
     )
     _rate, mixed = _read_stereo_wav(tmp_path / "pcm-no-ffmpeg.wav")
     assert np.allclose(mixed[:, 0], 0.3, atol=1 / 32768)
+
+
+
+def test_mixdown_uses_volume_automation_keyframes():
+    from timeline_audio_render import _clip_envelope
+
+    model, track = _audio_timeline()
+    clip = model.add_clip(track.id, "audio", "automation", 0.5, asset_id="automation")
+    model.set_keyframe(clip.id, 0.0, 0.0)
+    model.set_keyframe(clip.id, 0.5, 1.0)
+    frames = np.asarray([0, 2_000, 4_000], dtype=np.int64)
+    assert _clip_envelope(clip, frames, 8_000) == pytest.approx([0.0, 0.5, 1.0])
+
+
+def test_mixdown_volume_automation_honors_hold_interpolation():
+    from timeline_audio_render import _clip_envelope
+
+    model, track = _audio_timeline()
+    clip = model.add_clip(track.id, "audio", "automation", 0.5, asset_id="automation")
+    model.set_keyframe(clip.id, 0.0, 0.2, interpolation="hold")
+    model.set_keyframe(clip.id, 0.2, 0.8)
+    frames = np.asarray([0, 1_600, 3_999], dtype=np.int64)
+    assert _clip_envelope(clip, frames, 8_000) == pytest.approx([0.2, 0.8, 0.8])

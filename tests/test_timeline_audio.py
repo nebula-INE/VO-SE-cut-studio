@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from timeline_audio import active_audio_clips, clip_volume_at
 from timeline_model import TimelineModel
 
@@ -96,3 +98,19 @@ def test_clip_volume_at_without_fades_returns_configured_gain():
     )
 
     assert clip_volume_at(clip, 1.5) == 0.35
+
+
+
+def test_live_preview_gain_uses_volume_keyframes_before_fades():
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "audio")
+    clip = model.add_clip(
+        track.id, "audio", "automation", 4.0, start=2.0,
+        asset_id="automation", fade_in=2.0,
+    )
+    model.set_keyframe(clip.id, 0.0, 0.8)
+    model.set_keyframe(clip.id, 4.0, 0.4)
+
+    assert clip_volume_at(clip, 2.0) == pytest.approx(0.0)
+    assert clip_volume_at(clip, 3.0) == pytest.approx(0.35)
+    assert clip_volume_at(clip, 4.0) == pytest.approx(0.6)

@@ -30,6 +30,13 @@ The preview respects voice clip source-in offsets, clip boundaries, gain and fad
 MP4 export retains its existing offline frame-based lip-sync path. Preview analysis is cached by source path, size, modification time, and timeline frame rate.
 
 
+## Audio volume automation
+
+- Select one unlocked audio or voice clip and place the playhead inside it.
+- Set the 音量キーフレーム value, choose 直線, 保持, or イーズ interpolation, then use ＋ キー追加. Keyframe times snap to the project frame rate and are stored relative to the clip start.
+- A keyframe at the same frame is updated rather than duplicated. キー削除 removes the nearest keyframe within half a frame; Undo/Redo restores keyframe edits.
+- Gold markers inside audio clips show stored volume keyframes. Mixdown export evaluates the curve sample-by-sample and then applies the clip's existing fade-in/fade-out envelope.
+
 ## Slip editing
 
 - Hold Alt and drag inside a selected clip to change its source in-point without moving the clip on the timeline or changing its duration.

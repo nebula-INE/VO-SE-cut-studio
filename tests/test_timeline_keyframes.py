@@ -109,3 +109,75 @@ def test_clip_split_preserves_interpolation_to_the_right(
     original_value = clip.keyframed_value("volume", split_at + sample)
     _left, right = model.split_clip(clip.id, split_at)
     assert right.keyframed_value("volume", sample) == pytest.approx(original_value)
+
+
+def test_visual_keyframes_support_multiple_properties_and_round_trip():
+    model = TimelineModel.create_default(frame_rate=30.0)
+    overlay = next(item for item in model.tracks if item.kind == "overlay")
+    clip = model.add_clip(
+        overlay.id, "image", "logo", 4.0, asset_id="logo.png"
+    )
+    model.set_keyframe(clip.id, 0.0, 0.2, property_name="position_x")
+    model.set_keyframe(clip.id, 2.0, 0.8, property_name="position_x")
+    model.set_keyframe(clip.id, 0.0, 1.0, property_name="opacity")
+    model.set_keyframe(clip.id, 2.0, 0.4, property_name="opacity")
+    model.set_keyframe(clip.id, 0.0, 1.0, property_name="scale")
+    model.set_keyframe(clip.id, 2.0, 2.0, property_name="scale")
+    model.set_keyframe(clip.id, 0.0, -30.0, property_name="rotation_deg")
+    model.set_keyframe(clip.id, 2.0, 30.0, property_name="rotation_deg")
+
+    assert clip.keyframed_value("position_x", 1.0) == pytest.approx(0.5)
+    assert clip.keyframed_value("opacity", 1.0) == pytest.approx(0.7)
+    assert clip.keyframed_value("scale", 1.0) == pytest.approx(1.5)
+    assert clip.keyframed_value("rotation_deg", 1.0) == pytest.approx(0.0)
+
+    restored = TimelineModel.from_dict(model.to_dict())
+    restored_clip = restored.get_clip(clip.id)
+    assert restored_clip is not None
+    assert restored_clip.keyframes == clip.keyframes
+
+    duplicate = model.duplicate_clips([clip.id])[0]
+    duplicate.keyframes[0]["value"] = 0.6
+    assert duplicate.keyframes[0]["value"] == pytest.approx(0.6)
+    assert clip.keyframes[0]["value"] != pytest.approx(0.6)
+
+
+def test_visual_keyframes_are_split_per_property_without_losing_curve_values():
+    model = TimelineModel.create_default(frame_rate=30.0)
+    overlay = next(item for item in model.tracks if item.kind == "overlay")
+    clip = model.add_clip(
+        overlay.id, "image", "logo", 4.0, asset_id="logo.png"
+    )
+    model.set_keyframe(
+        clip.id, 0.0, 0.1, property_name="position_x", interpolation="ease_in_out"
+    )
+    model.set_keyframe(clip.id, 4.0, 0.9, property_name="position_x")
+    model.set_keyframe(
+        clip.id, 0.0, 1.0, property_name="opacity", interpolation="hold"
+    )
+    model.set_keyframe(clip.id, 4.0, 0.25, property_name="opacity")
+    expected_x = clip.keyframed_value("position_x", 2.0)
+    expected_opacity = clip.keyframed_value("opacity", 2.0)
+
+    left, right = model.split_clip(clip.id, 2.0)
+
+    assert left.keyframed_value("position_x", left.duration) == pytest.approx(expected_x)
+    assert right.keyframed_value("position_x", 0.0) == pytest.approx(expected_x)
+    assert left.keyframed_value("opacity", left.duration) == pytest.approx(expected_opacity)
+    assert right.keyframed_value("opacity", 0.0) == pytest.approx(expected_opacity)
+    assert {item["property"] for item in left.keyframes} == {"position_x", "opacity"}
+    assert {item["property"] for item in right.keyframes} == {"position_x", "opacity"}
+
+
+def test_visual_keyframes_validate_property_ranges_and_remove_independently():
+    model = TimelineModel.create_default()
+    overlay = next(item for item in model.tracks if item.kind == "overlay")
+    clip = model.add_clip(overlay.id, "image", "logo", 2.0, asset_id="logo.png")
+    with pytest.raises(TimelineError, match="between 0 and 1"):
+        model.set_keyframe(clip.id, 0.0, 1.5, property_name="opacity")
+    model.set_keyframe(clip.id, 1.0, 0.4, property_name="opacity")
+    model.set_keyframe(clip.id, 1.0, 0.7, property_name="position_x")
+    assert model.remove_keyframe(clip.id, 1.0, property_name="opacity")
+    assert [
+        item["property"] for item in clip.keyframes
+    ] == ["position_x"]

@@ -899,6 +899,16 @@ class TimelineEditorWidget(QWidget):
         self.fade_out_spinbox.setSuffix(" s")
         self.fade_out_spinbox.setFixedWidth(82)
 
+        self.keyframe_property_combo = QComboBox()
+        for label, property_name in (
+            ("音量", "volume"),
+            ("X位置", "position_x"),
+            ("Y位置", "position_y"),
+            ("サイズ", "scale"),
+            ("不透明度", "opacity"),
+            ("回転", "rotation_deg"),
+        ):
+            self.keyframe_property_combo.addItem(label, property_name)
         self.keyframe_value_spinbox = QDoubleSpinBox()
         self.keyframe_value_spinbox.setRange(0.0, 100.0)
         self.keyframe_value_spinbox.setDecimals(0)
@@ -913,6 +923,7 @@ class TimelineEditorWidget(QWidget):
         self.remove_keyframe_button = QPushButton("キー削除")
         self.keyframe_count_label = QLabel("キー: 0")
         for control in (
+            self.keyframe_property_combo,
             self.keyframe_value_spinbox,
             self.keyframe_interpolation_combo,
             self.add_keyframe_button,
@@ -1021,7 +1032,8 @@ class TimelineEditorWidget(QWidget):
         character_controls.addStretch(1)
 
         keyframe_controls = QHBoxLayout()
-        keyframe_controls.addWidget(QLabel("音量キーフレーム"))
+        keyframe_controls.addWidget(QLabel("キーフレーム"))
+        keyframe_controls.addWidget(self.keyframe_property_combo)
         keyframe_controls.addWidget(QLabel("値"))
         keyframe_controls.addWidget(self.keyframe_value_spinbox)
         keyframe_controls.addWidget(QLabel("補間"))
@@ -1080,6 +1092,9 @@ class TimelineEditorWidget(QWidget):
         self.changed.connect(self._capture_history)
         self.add_keyframe_button.clicked.connect(self.add_keyframe_at_playhead)
         self.remove_keyframe_button.clicked.connect(self.remove_keyframe_at_playhead)
+        self.keyframe_property_combo.currentIndexChanged.connect(
+            self._on_keyframe_property_changed
+        )
         self.volume_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_in_spinbox.valueChanged.connect(self._apply_audio_controls)
         self.fade_out_spinbox.valueChanged.connect(self._apply_audio_controls)
@@ -1339,13 +1354,16 @@ class TimelineEditorWidget(QWidget):
             and clip.kind in {"audio", "voice"},
         )
         self._sync_character_controls(
-            clip, not locked and clip.kind == "character"
+            clip, not locked and clip.kind in {"video", "image", "character"}
         )
-        self._sync_keyframe_controls(
-            clip,
-            not locked and track is not None and track.kind == "audio"
-            and clip.kind in {"audio", "voice"},
+        keyframe_enabled = not locked and track is not None and (
+            (track.kind == "audio" and clip.kind in {"audio", "voice"})
+            or (
+                track.kind in {"video", "overlay", "other"}
+                and clip.kind in {"video", "image", "character"}
+            )
         )
+        self._sync_keyframe_controls(clip, keyframe_enabled)
 
     def _sync_audio_controls(self, clip: TimelineClip | None, enabled: bool) -> None:
         controls = (self.volume_spinbox, self.fade_in_spinbox, self.fade_out_spinbox)
@@ -1402,11 +1420,11 @@ class TimelineEditorWidget(QWidget):
 
     def _apply_character_controls(self, _value=None) -> None:
         clip = self.model.get_clip(self.selected_clip_id or "")
-        if clip is None or clip.kind != "character" or not self.character_scale_spinbox.isEnabled():
+        if clip is None or clip.kind not in {"video", "image", "character"} or not self.character_scale_spinbox.isEnabled():
             return
         automatic = self.auto_character_position_checkbox.isChecked()
         try:
-            self.model.set_character_transform(
+            self.model.set_visual_transform(
                 clip.id,
                 position_x=None if automatic else self.position_x_spinbox.value() / 100.0,
                 position_y=None if automatic else self.position_y_spinbox.value() / 100.0,
@@ -1427,70 +1445,145 @@ class TimelineEditorWidget(QWidget):
     ) -> None:
         local_time = self.playhead_seconds - clip.start if clip is not None else -1.0
         in_clip = clip is not None and -1e-9 <= local_time <= clip.duration + 1e-9
-        editable = bool(enabled and in_clip)
+        if clip is None:
+            properties = [("音量", "volume")]
+        elif clip.kind in {"audio", "voice"}:
+            properties = [("音量", "volume")]
+        elif clip.kind in {"video", "image", "character"}:
+            properties = [
+                ("X位置", "position_x"),
+                ("Y位置", "position_y"),
+                ("サイズ", "scale"),
+                ("不透明度", "opacity"),
+                ("回転", "rotation_deg"),
+            ]
+        else:
+            properties = []
+
+        requested_property = self.keyframe_property_combo.currentData()
+        combo_blocker = QSignalBlocker(self.keyframe_property_combo)
+        self.keyframe_property_combo.clear()
+        for label, property_name in properties:
+            self.keyframe_property_combo.addItem(label, property_name)
+        selected_index = self.keyframe_property_combo.findData(requested_property)
+        if selected_index < 0 and properties:
+            selected_index = 0
+        if selected_index >= 0:
+            self.keyframe_property_combo.setCurrentIndex(selected_index)
+        del combo_blocker
+
+        property_name = self.keyframe_property_combo.currentData() or "volume"
+        editable = bool(enabled and in_clip and properties)
         blockers = [
             QSignalBlocker(self.keyframe_value_spinbox),
             QSignalBlocker(self.keyframe_interpolation_combo),
         ]
+        self.keyframe_property_combo.setEnabled(bool(enabled and properties))
         self.keyframe_value_spinbox.setEnabled(editable)
         self.keyframe_interpolation_combo.setEnabled(editable)
         self.add_keyframe_button.setEnabled(editable)
+
+        if property_name == "rotation_deg":
+            self.keyframe_value_spinbox.setRange(-180.0, 180.0)
+            self.keyframe_value_spinbox.setDecimals(1)
+            self.keyframe_value_spinbox.setSingleStep(5.0)
+            self.keyframe_value_spinbox.setSuffix("°")
+        elif property_name == "scale":
+            self.keyframe_value_spinbox.setRange(10.0, 250.0)
+            self.keyframe_value_spinbox.setDecimals(0)
+            self.keyframe_value_spinbox.setSingleStep(5.0)
+            self.keyframe_value_spinbox.setSuffix("%")
+        else:
+            self.keyframe_value_spinbox.setRange(0.0, 100.0)
+            self.keyframe_value_spinbox.setDecimals(0)
+            self.keyframe_value_spinbox.setSingleStep(5.0)
+            self.keyframe_value_spinbox.setSuffix("%")
+
         if clip is None:
             self.keyframe_value_spinbox.setValue(100.0)
             self.keyframe_count_label.setText("キー: 0")
             self.remove_keyframe_button.setEnabled(False)
         else:
             sample_time = min(max(0.0, local_time), clip.duration)
-            self.keyframe_value_spinbox.setValue(
-                clip.keyframed_value("volume", sample_time) * 100.0
+            current_value = clip.keyframed_value(property_name, sample_time)
+            display_value = (
+                current_value if property_name == "rotation_deg"
+                else current_value * 100.0
             )
-            self.keyframe_count_label.setText(f"キー: {len(clip.keyframes)}")
+            self.keyframe_value_spinbox.setValue(display_value)
+            property_keys = [
+                item for item in clip.keyframes
+                if item.get("property", "volume") == property_name
+            ]
+            self.keyframe_count_label.setText(f"キー: {len(property_keys)}")
             tolerance = max(1e-6, 0.5 / self.model.frame_rate)
             has_nearby = any(
                 abs(item["time"] - sample_time) <= tolerance
-                for item in clip.keyframes
+                for item in property_keys
             )
             self.remove_keyframe_button.setEnabled(editable and has_nearby)
         del blockers
 
+    def _on_keyframe_property_changed(self, _index: int = 0) -> None:
+        clip = self.model.get_clip(self.selected_clip_id or "")
+        self._sync_keyframe_controls(
+            clip, self.keyframe_property_combo.isEnabled()
+        )
+
     def add_keyframe_at_playhead(self) -> None:
         clip = self.model.get_clip(self.selected_clip_id or "")
         track = self.model.get_track(clip.track_id) if clip is not None else None
+        property_name = self.keyframe_property_combo.currentData()
+        audio_property = property_name == "volume"
+        visual_property = property_name in {
+            "position_x", "position_y", "scale", "opacity", "rotation_deg"
+        }
         if (
             clip is None or track is None or track.locked
-            or track.kind != "audio" or clip.kind not in {"audio", "voice"}
+            or not (
+                audio_property and track.kind == "audio" and clip.kind in {"audio", "voice"}
+                or visual_property
+                and track.kind in {"video", "overlay", "other"}
+                and clip.kind in {"video", "image", "character"}
+            )
         ):
-            self.status_label.setText("音量キーフレームを追加する音声クリップを1つ選択してください")
+            self.status_label.setText("キーフレームを設定できる映像・音声クリップを1つ選択してください")
             return
         local_time = self.playhead_seconds - clip.start
-        if not -1e-9 <= local_time <= clip.duration + 1e-9:
+        if not -1e-9 <= local_time <= clip.duration:
             self.status_label.setText("再生ヘッドを選択クリップの範囲内に移動してください")
             return
+        raw_value = self.keyframe_value_spinbox.value()
+        key_value = raw_value if property_name == "rotation_deg" else raw_value / 100.0
         try:
             self.model.set_keyframe(
                 clip.id,
                 min(max(0.0, local_time), clip.duration),
-                self.keyframe_value_spinbox.value() / 100.0,
+                key_value,
                 interpolation=str(self.keyframe_interpolation_combo.currentData()),
+                property_name=str(property_name),
             )
         except TimelineError as exc:
             self.status_label.setText(str(exc))
             return
         self.canvas.update()
         self.commit_external_edit()
-        self.status_label.setText("音量キーフレームを追加・更新しました")
+        self.status_label.setText(f"{self.keyframe_property_combo.currentText()}キーフレームを追加・更新しました")
 
     def remove_keyframe_at_playhead(self) -> None:
         clip = self.model.get_clip(self.selected_clip_id or "")
-        if clip is None:
+        property_name = self.keyframe_property_combo.currentData()
+        if clip is None or not property_name:
             return
         local_time = self.playhead_seconds - clip.start
-        if not self.model.remove_keyframe(clip.id, local_time):
-            self.status_label.setText("再生ヘッド付近にキーフレームがありません")
+        if not self.model.remove_keyframe(
+            clip.id, local_time, property_name=str(property_name)
+        ):
+            self.status_label.setText("再生ヘッド付近に選択プロパティのキーフレームがありません")
             return
         self.canvas.update()
         self.commit_external_edit()
-        self.status_label.setText("音量キーフレームを削除しました")
+        self.status_label.setText(f"{self.keyframe_property_combo.currentText()}キーフレームを削除しました")
 
     def _apply_audio_controls(self, _value: float = 0.0) -> None:
         clip = self.model.get_clip(self.selected_clip_id or "")
@@ -1547,10 +1640,7 @@ class TimelineEditorWidget(QWidget):
 
     def set_playhead(self, seconds: float) -> None:
         self.canvas.set_playhead(seconds)
-        self._sync_keyframe_controls(
-            self.model.get_clip(self.selected_clip_id or ""),
-            self.volume_spinbox.isEnabled(),
-        )
+        self._on_selection_changed(self.selected_clip_id or "")
 
     def set_playback_state(self, playing: bool) -> None:
         self.playback_button.setText("Ⅱ 一時停止" if playing else "▶ 再生")

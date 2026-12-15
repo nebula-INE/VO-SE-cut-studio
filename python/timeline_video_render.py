@@ -316,6 +316,64 @@ def _filter_number(value: float) -> str:
     return f"{value:.9f}".rstrip("0").rstrip(".") or "0"
 
 
+def _keyframe_expression(
+    clip: TimelineClip,
+    property_name: str,
+    default_value: float,
+    *,
+    time_variable: str = "t",
+) -> str:
+    """Build a frame-evaluated FFmpeg expression for one clip-local property."""
+    keys = sorted(
+        (
+            item for item in clip.keyframes
+            if item.get("property", "volume") == property_name
+        ),
+        key=lambda item: item["time"],
+    )
+    if not keys:
+        return _filter_number(default_value)
+
+    def number(value: float) -> str:
+        return _filter_number(float(value))
+
+    expression = number(keys[-1]["value"])
+    for left, right in reversed(list(zip(keys, keys[1:]))):
+        duration = float(right["time"] - left["time"])
+        progress = (
+            f"(({time_variable}-{_filter_number(clip.start)}"
+            f"-{_filter_number(left['time'])})/{_filter_number(duration)})"
+        )
+        left_value = number(left["value"])
+        right_value = number(right["value"])
+        interpolation = left.get("interpolation", "linear")
+        if interpolation == "hold":
+            segment = left_value
+        elif interpolation == "ease_in_out":
+            eased = f"({progress})*({progress})*(3-2*({progress}))"
+            segment = f"({left_value}+({right_value}-{left_value})*({eased}))"
+        elif interpolation == "cubic":
+            p2 = f"({progress})*({progress})"
+            p3 = f"({p2})*({progress})"
+            h00 = f"(2*({p3})-3*({p2})+1)"
+            h10 = f"(({p3})-2*({p2})+({progress}))"
+            h01 = f"(-2*({p3})+3*({p2}))"
+            h11 = f"(({p3})-({p2}))"
+            out_tangent = number(left.get("out_tangent", 0.0))
+            in_tangent = number(right.get("in_tangent", 0.0))
+            segment = (
+                f"({h00}*{left_value}+{h10}*{out_tangent}"
+                f"+{h01}*{right_value}+{h11}*{in_tangent})"
+            )
+        else:
+            segment = f"({left_value}+({right_value}-{left_value})*{progress})"
+        boundary = _filter_number(clip.start + float(right["time"]))
+        expression = f"if(lt({time_variable},{boundary}),{segment},{expression})"
+
+    first_boundary = _filter_number(clip.start + float(keys[0]["time"]))
+    return f"if(lt({time_variable},{first_boundary}),{number(keys[0]['value'])},{expression})"
+
+
 def _fade_gain(clip: TimelineClip, timeline_time: float) -> float:
     gain = clip.volume
     local = timeline_time - clip.start
@@ -674,47 +732,126 @@ def render_timeline_video(
         previous_label = "base0"
         for index, (clip, _source) in enumerate(resolved):
             source_label = f"clip{index}"
+            keyed_properties = {
+                item.get("property", "volume") for item in clip.keyframes
+            }
             if clip.kind == "character":
-                target_height = max(
-                    2, int(height * 0.4 * clip.scale) // 2 * 2
+                overlapping_motion = _motion_entries_for_character(
+                    model, clip, motion_entries
                 )
+                overlapping_voice = _voice_entries_for_character(
+                    model, clip, voice_entries
+                )
+                if _source is not None:
+                    if vrm_frame_renderer is None:
+                        raise VideoRenderError(
+                            f"VRMキャラクター「{clip.name}」のフレームレンダラーがありません"
+                        )
+                    pattern = _render_vrm_sequence(
+                        clip,
+                        _source,
+                        character_dir / f"character_{index}",
+                        frame_rate,
+                        overlapping_motion,
+                        overlapping_voice,
+                        vrm_frame_renderer,
+                    )
+                else:
+                    pattern = _render_character_sequence(
+                        clip,
+                        character_dir / f"character_{index}",
+                        frame_rate,
+                        overlapping_motion,
+                        overlapping_voice,
+                    )
+                command.extend([
+                    "-framerate", _filter_number(frame_rate),
+                    "-start_number", "0",
+                    "-i", str(pattern),
+                ])
+                scale_is_animated = "scale" in keyed_properties
+                scale_expression = _keyframe_expression(
+                    clip, "scale", clip.scale
+                )
+                if scale_is_animated:
+                    character_scale = (
+                        f"scale=-1:'max(2,{_filter_number(height * 0.4)}"
+                        f"*({scale_expression}))':eval=frame"
+                    )
+                else:
+                    target_height = max(
+                        2, int(height * 0.4 * clip.scale) // 2 * 2
+                    )
+                    character_scale = f"scale=-1:{target_height}"
                 character_filters = [
                     f"[{index}:v:0]trim=duration={_filter_number(clip.duration)}",
                     f"setpts=PTS-STARTPTS+{_filter_number(clip.start)}/TB",
-                    f"scale=-1:{target_height}",
+                    character_scale,
                 ]
-                if abs(clip.rotation_deg) > 1e-9:
+                if "rotation_deg" in keyed_properties:
+                    rotation_expression = _keyframe_expression(
+                        clip, "rotation_deg", clip.rotation_deg
+                    )
+                    character_filters.append(
+                        f"rotate=a='({rotation_expression})*PI/180':"
+                        "ow=rotw(iw):oh=roth(ih):c=none"
+                    )
+                elif abs(clip.rotation_deg) > 1e-9:
                     character_filters.append(
                         f"rotate={_filter_number(clip.rotation_deg)}*PI/180:"
                         "ow=rotw(iw):oh=roth(ih):c=none"
                     )
-                character_filters.append(f"format=rgba[{source_label}]")
+                character_filters.append("format=rgba")
+                if "opacity" in keyed_properties or clip.opacity < 1.0:
+                    opacity_expression = _keyframe_expression(
+                        clip, "opacity", clip.opacity, time_variable="T"
+                    )
+                    character_filters.append(
+                        f"lut=a='val*({opacity_expression})':eval=frame"
+                    )
+                character_filters[-1] = f"{character_filters[-1]}[{source_label}]"
                 filters.append(",".join(character_filters))
 
                 margin = max(8, int(height * 0.03))
                 lane, lane_count = character_layouts.get(clip.id, (0, 1))
-                if clip.position_x is not None and clip.position_y is not None:
+                position_is_animated = bool(
+                    {"position_x", "position_y"} & keyed_properties
+                )
+                if "position_x" in keyed_properties:
+                    x_expression = _keyframe_expression(
+                        clip, "position_x",
+                        0.5 if clip.position_x is None else clip.position_x,
+                    )
+                    x_position = f"(W-w)*({x_expression})"
+                elif clip.position_x is not None:
                     x_position = f"(W-w)*{_filter_number(clip.position_x)}"
+                elif lane_count > 1:
+                    x_position = f"(W-w)*{_filter_number((lane + 1) / (lane_count + 1))}"
+                else:
+                    x_position = str(margin)
+                if "position_y" in keyed_properties:
+                    y_expression = _keyframe_expression(
+                        clip, "position_y",
+                        0.5 if clip.position_y is None else clip.position_y,
+                    )
+                    y_position = f"(H-h)*({y_expression})"
+                elif clip.position_y is not None:
                     y_position = f"(H-h)*{_filter_number(clip.position_y)}"
                 else:
-                    if lane_count > 1:
-                        # Separate overlapping characters across the stage. A lone
-                        # character keeps the historical lower-left placement.
-                        x_position = (
-                            f"(W-w)*{_filter_number((lane + 1) / (lane_count + 1))}"
-                        )
-                    else:
-                        x_position = str(margin)
                     y_position = f"H-h-{margin}"
                 next_label = f"base{index + 1}"
                 enable = (
                     f"gte(t,{_filter_number(clip.start)})*"
                     f"lt(t,{_filter_number(clip.end)})"
                 )
+                eval_option = ":eval=frame" if position_is_animated else ""
+                x_argument = f"'{x_position}'" if position_is_animated else x_position
+                y_argument = f"'{y_position}'" if position_is_animated else y_position
                 filters.append(
                     f"[{previous_label}][{source_label}]"
-                    f"overlay=x={x_position}:y={y_position}:eof_action=pass:"
-                    f"repeatlast=0:shortest=0:enable='{enable}'[{next_label}]"
+                    f"overlay=x={x_argument}:y={y_argument}{eval_option}:"
+                    f"eof_action=pass:repeatlast=0:shortest=0:"
+                    f"enable='{enable}'[{next_label}]"
                 )
                 previous_label = next_label
                 continue
@@ -726,22 +863,89 @@ def render_timeline_video(
                 )
             else:
                 source_trim = f"trim=duration={_filter_number(clip.duration)}"
-            filters.append(
-                f"[{index}:v:0]{source_trim},"
-                f"setpts=PTS-STARTPTS+{_filter_number(clip.start)}/TB,"
-                f"scale=w={width}:h={height}:force_original_aspect_ratio=decrease:"
-                f"flags=lanczos,setsar=1,fps={_filter_number(frame_rate)},"
-                f"format=rgba[{source_label}]"
+
+            scale_is_animated = (
+                "scale" in keyed_properties or abs(clip.scale - 1.0) > 1e-9
             )
+            scale_expression = _keyframe_expression(clip, "scale", clip.scale)
+            if scale_is_animated:
+                fit = f"min({width}/iw,{height}/ih)"
+                scale_filter = (
+                    f"scale=w='iw*{fit}*({scale_expression})':"
+                    f"h='ih*{fit}*({scale_expression})':eval=frame:flags=lanczos"
+                )
+            else:
+                scale_filter = (
+                    f"scale=w={width}:h={height}:force_original_aspect_ratio=decrease:"
+                    "flags=lanczos"
+                )
+            visual_filters = [
+                source_trim,
+                f"setpts=PTS-STARTPTS+{_filter_number(clip.start)}/TB",
+                scale_filter,
+                "setsar=1",
+                f"fps={_filter_number(frame_rate)}",
+                "format=rgba",
+            ]
+            if "rotation_deg" in keyed_properties:
+                rotation_expression = _keyframe_expression(
+                    clip, "rotation_deg", clip.rotation_deg
+                )
+                visual_filters.append(
+                    f"rotate=a='({rotation_expression})*PI/180':"
+                    "ow=rotw(iw):oh=roth(ih):c=none"
+                )
+            elif abs(clip.rotation_deg) > 1e-9:
+                visual_filters.append(
+                    f"rotate={_filter_number(clip.rotation_deg)}*PI/180:"
+                    "ow=rotw(iw):oh=roth(ih):c=none"
+                )
+            if "opacity" in keyed_properties or clip.opacity < 1.0:
+                opacity_expression = _keyframe_expression(
+                    clip, "opacity", clip.opacity, time_variable="T"
+                )
+                visual_filters.append(
+                    f"lut=a='val*({opacity_expression})':eval=frame"
+                )
+            visual_filters[-1] = f"{visual_filters[-1]}[{source_label}]"
+            filters.append(f"[{index}:v:0]{','.join(visual_filters)}")
+
+            position_is_animated = bool(
+                {"position_x", "position_y"} & keyed_properties
+            )
+            if "position_x" in keyed_properties:
+                x_expression = _keyframe_expression(
+                    clip, "position_x",
+                    0.5 if clip.position_x is None else clip.position_x,
+                )
+                x_position = f"(W-w)*({x_expression})"
+            elif clip.position_x is not None:
+                x_position = f"(W-w)*{_filter_number(clip.position_x)}"
+            else:
+                x_position = "(W-w)/2"
+            if "position_y" in keyed_properties:
+                y_expression = _keyframe_expression(
+                    clip, "position_y",
+                    0.5 if clip.position_y is None else clip.position_y,
+                )
+                y_position = f"(H-h)*({y_expression})"
+            elif clip.position_y is not None:
+                y_position = f"(H-h)*{_filter_number(clip.position_y)}"
+            else:
+                y_position = "(H-h)/2"
             next_label = f"base{index + 1}"
             enable = (
                 f"gte(t,{_filter_number(clip.start)})*"
                 f"lt(t,{_filter_number(clip.end)})"
             )
+            eval_option = ":eval=frame" if position_is_animated else ""
+            x_argument = f"'{x_position}'" if position_is_animated else x_position
+            y_argument = f"'{y_position}'" if position_is_animated else y_position
             filters.append(
                 f"[{previous_label}][{source_label}]"
-                f"overlay=x=(W-w)/2:y=(H-h)/2:eof_action=pass:"
-                f"repeatlast=0:shortest=0:enable='{enable}'[{next_label}]"
+                f"overlay=x={x_argument}:y={y_argument}{eval_option}:"
+                f"eof_action=pass:repeatlast=0:shortest=0:"
+                f"enable='{enable}'[{next_label}]"
             )
             previous_label = next_label
 

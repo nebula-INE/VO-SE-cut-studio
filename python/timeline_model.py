@@ -448,7 +448,7 @@ class TimelineModel:
             _validate_audio_properties(clip.volume, clip.fade_in, clip.fade_out, clip.duration)
             if not 0.0 <= clip.opacity <= 1.0:
                 raise TimelineError("Clip opacity must be between 0 and 1")
-            clip.keyframes = _normalize_volume_keyframes(clip.kind, clip.duration, clip.keyframes)
+            clip.keyframes = _normalize_clip_keyframes(clip.kind, clip.duration, clip.keyframes)
             if clip.kind not in {"audio", "voice"} and (
                 clip.volume != 1.0 or clip.fade_in != 0.0 or clip.fade_out != 0.0
             ):

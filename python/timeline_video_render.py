@@ -736,39 +736,6 @@ def render_timeline_video(
                 item.get("property", "volume") for item in clip.keyframes
             }
             if clip.kind == "character":
-                overlapping_motion = _motion_entries_for_character(
-                    model, clip, motion_entries
-                )
-                overlapping_voice = _voice_entries_for_character(
-                    model, clip, voice_entries
-                )
-                if _source is not None:
-                    if vrm_frame_renderer is None:
-                        raise VideoRenderError(
-                            f"VRMキャラクター「{clip.name}」のフレームレンダラーがありません"
-                        )
-                    pattern = _render_vrm_sequence(
-                        clip,
-                        _source,
-                        character_dir / f"character_{index}",
-                        frame_rate,
-                        overlapping_motion,
-                        overlapping_voice,
-                        vrm_frame_renderer,
-                    )
-                else:
-                    pattern = _render_character_sequence(
-                        clip,
-                        character_dir / f"character_{index}",
-                        frame_rate,
-                        overlapping_motion,
-                        overlapping_voice,
-                    )
-                command.extend([
-                    "-framerate", _filter_number(frame_rate),
-                    "-start_number", "0",
-                    "-i", str(pattern),
-                ])
                 scale_is_animated = "scale" in keyed_properties
                 scale_expression = _keyframe_expression(
                     clip, "scale", clip.scale

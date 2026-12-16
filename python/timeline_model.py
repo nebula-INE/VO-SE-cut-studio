@@ -20,6 +20,15 @@ CLIP_KINDS = frozenset({
 MIN_CLIP_DURATION_SEC = 0.05
 KEYFRAME_INTERPOLATIONS = frozenset({"linear", "hold", "ease_in_out", "cubic"})
 MAX_CLIP_KEYFRAMES = 10_000
+VISUAL_CLIP_KINDS = frozenset({"video", "image", "character"})
+KEYFRAME_PROPERTY_RANGES = {
+    "volume": (0.0, 1.0),
+    "position_x": (0.0, 1.0),
+    "position_y": (0.0, 1.0),
+    "scale": (0.1, 2.5),
+    "opacity": (0.0, 1.0),
+    "rotation_deg": (-180.0, 180.0),
+}
 TRACK_CLIP_KINDS = {
     "video": frozenset({"video"}),
     "audio": frozenset({"audio", "voice"}),
@@ -58,20 +67,26 @@ def _validate_audio_properties(
         raise TimelineError("Clip fade duration cannot exceed clip duration")
 
 
-def _normalize_volume_keyframes(kind: str, duration: float, keyframes: Any) -> list[dict[str, Any]]:
-    """Validate and normalize clip-local volume automation keyframes."""
+def _normalize_clip_keyframes(kind: str, duration: float, keyframes: Any) -> list[dict[str, Any]]:
+    """Validate clip-local audio and visual automation keyframes."""
     if not isinstance(keyframes, list):
         raise TimelineError("Clip keyframes must be an array")
     if len(keyframes) > MAX_CLIP_KEYFRAMES:
         raise TimelineError("Too many clip keyframes")
-    if keyframes and kind not in {"audio", "voice"}:
-        raise TimelineError("Volume keyframes are only supported on audio and voice clips")
+    allowed_properties = (
+        {"volume"} if kind in {"audio", "voice"}
+        else {"position_x", "position_y", "scale", "opacity", "rotation_deg"}
+        if kind in VISUAL_CLIP_KINDS else set()
+    )
+    if keyframes and not allowed_properties:
+        raise TimelineError("Keyframes are not supported on this clip type")
     normalized = []
     for item in keyframes:
         if not isinstance(item, dict):
             raise TimelineError("Every clip keyframe must be an object")
-        if item.get("property", "volume") != "volume":
-            raise TimelineError("Unsupported keyframe property")
+        property_name = item.get("property", "volume")
+        if not isinstance(property_name, str) or property_name not in allowed_properties:
+            raise TimelineError(f"Unsupported keyframe property: {property_name}")
         raw_time, raw_value = item.get("time"), item.get("value")
         if isinstance(raw_time, bool) or isinstance(raw_value, bool):
             raise TimelineError("Keyframe time and value must be numbers")
@@ -82,10 +97,13 @@ def _normalize_volume_keyframes(kind: str, duration: float, keyframes: Any) -> l
             raise TimelineError(f"Unsupported keyframe interpolation: {interpolation}")
         if not 0.0 <= key_time <= duration:
             raise TimelineError("Keyframe time must be within the clip duration")
-        if not 0.0 <= key_value <= 1.0:
-            raise TimelineError("Volume keyframe value must be between 0 and 1")
+        minimum, maximum = KEYFRAME_PROPERTY_RANGES[property_name]
+        if not minimum <= key_value <= maximum:
+            raise TimelineError(
+                f"{property_name} keyframe value must be between {minimum:g} and {maximum:g}"
+            )
         keyframe = {
-            "property": "volume",
+            "property": property_name,
             "time": key_time,
             "value": key_value,
             "interpolation": interpolation,
@@ -93,14 +111,20 @@ def _normalize_volume_keyframes(kind: str, duration: float, keyframes: Any) -> l
         for tangent_name in ("in_tangent", "out_tangent"):
             if tangent_name in item:
                 tangent = _number(item[tangent_name], f"keyframe {tangent_name}")
-                if abs(tangent) > 2.0:
-                    raise TimelineError("Keyframe tangents must be between -2 and 2")
+                tangent_limit = 2.0 if property_name == "volume" else 1000.0
+                if abs(tangent) > tangent_limit:
+                    raise TimelineError(
+                        f"Keyframe tangents must be between -{tangent_limit:g} and {tangent_limit:g}"
+                    )
                 keyframe[tangent_name] = tangent
         normalized.append(keyframe)
-    normalized.sort(key=lambda item: item["time"])
+    normalized.sort(key=lambda item: (item["time"], item["property"]))
     for previous, current in zip(normalized, normalized[1:]):
-        if abs(current["time"] - previous["time"]) <= 1e-9:
-            raise TimelineError("A clip cannot have duplicate keyframes at the same time")
+        if (
+            previous["property"] == current["property"]
+            and abs(current["time"] - previous["time"]) <= 1e-9
+        ):
+            raise TimelineError("A clip cannot have duplicate keyframes for the same property and time")
     return normalized
 
 
@@ -128,13 +152,13 @@ def _validate_character_transform(
         raise TimelineError("Character scale must be between 0.1 and 2.5")
     if not -180.0 <= normalized_rotation <= 180.0:
         raise TimelineError("Character rotation_deg must be between -180 and 180")
-    if kind != "character" and (
+    if kind not in VISUAL_CLIP_KINDS and (
         normalized_x is not None
         or normalized_y is not None
         or normalized_scale != 1.0
         or normalized_rotation != 0.0
     ):
-        raise TimelineError("Visual transforms are only supported on character clips")
+        raise TimelineError("Visual transforms are only supported on video, image, and character clips")
 
     return normalized_x, normalized_y, normalized_scale, normalized_rotation
 
@@ -204,6 +228,7 @@ class TimelineClip:
     # Append-only fields keep the positional constructor signature compatible.
     group_id: str | None = None
     keyframes: list[dict[str, Any]] = field(default_factory=list)
+    opacity: float = 1.0
 
     @property
     def end(self) -> float:
@@ -226,13 +251,24 @@ class TimelineClip:
         return self.start + offset
 
     def keyframed_value(self, property_name: str, local_time: float) -> float:
-        """Evaluate volume automation at a time relative to this clip's start."""
-        if property_name != "volume":
+        """Evaluate a clip property at a time relative to this clip's start."""
+        base_values = {
+            "volume": self.volume,
+            "position_x": 0.5 if self.position_x is None else self.position_x,
+            "position_y": 0.5 if self.position_y is None else self.position_y,
+            "scale": self.scale,
+            "opacity": self.opacity,
+            "rotation_deg": self.rotation_deg,
+        }
+        if property_name not in base_values:
             raise TimelineError(f"Unsupported keyframe property: {property_name}")
-        if not self.keyframes:
-            return self.volume
+        keys = [
+            item for item in self.keyframes
+            if item.get("property", "volume") == property_name
+        ]
+        if not keys:
+            return float(base_values[property_name])
         sample_time = min(max(0.0, _number(local_time, "keyframe sample time")), self.duration)
-        keys = self.keyframes
         if sample_time <= keys[0]["time"]:
             return float(keys[0]["value"])
         for left, right in zip(keys, keys[1:]):
@@ -295,6 +331,7 @@ class TimelineClip:
                 scale=_number(data.get("scale", 1.0), "character scale"),
                 rotation_deg=_number(data.get("rotation_deg", 0.0), "character rotation_deg"),
                 keyframes=data.get("keyframes", []),
+                opacity=_number(data.get("opacity", 1.0), "clip opacity"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, TimelineError):
@@ -317,7 +354,9 @@ class TimelineClip:
         if clip.asset_id is None and clip.script_line_id is None:
             raise TimelineError("Timeline clip must reference an asset or a script line")
         _validate_audio_properties(clip.volume, clip.fade_in, clip.fade_out, clip.duration)
-        clip.keyframes = _normalize_volume_keyframes(clip.kind, clip.duration, clip.keyframes)
+        if not 0.0 <= clip.opacity <= 1.0:
+            raise TimelineError("Clip opacity must be between 0 and 1")
+        clip.keyframes = _normalize_clip_keyframes(clip.kind, clip.duration, clip.keyframes)
         if clip.kind not in {"audio", "voice"} and (
             clip.volume != 1.0 or clip.fade_in != 0.0 or clip.fade_out != 0.0
         ):
@@ -410,7 +449,9 @@ class TimelineModel:
             if clip.start < 0 or clip.source_in < 0 or clip.duration < MIN_CLIP_DURATION_SEC:
                 raise TimelineError(f"Clip has invalid timing values: {clip.id}")
             _validate_audio_properties(clip.volume, clip.fade_in, clip.fade_out, clip.duration)
-            clip.keyframes = _normalize_volume_keyframes(clip.kind, clip.duration, clip.keyframes)
+            if not 0.0 <= clip.opacity <= 1.0:
+                raise TimelineError("Clip opacity must be between 0 and 1")
+            clip.keyframes = _normalize_clip_keyframes(clip.kind, clip.duration, clip.keyframes)
             if clip.kind not in {"audio", "voice"} and (
                 clip.volume != 1.0 or clip.fade_in != 0.0 or clip.fade_out != 0.0
             ):
@@ -956,62 +997,136 @@ class TimelineModel:
         return clip
 
     def set_keyframe(
-        self, clip_id: str, local_time: float, value: float, *, interpolation: str = "linear"
+        self,
+        clip_id: str,
+        local_time: float,
+        value: float,
+        *,
+        interpolation: str = "linear",
+        property_name: str = "volume",
     ) -> dict[str, Any]:
-        """Add or replace a frame-snapped volume keyframe relative to clip start."""
+        """Add or replace a frame-snapped clip-property keyframe."""
         clip = self.get_clip(clip_id)
         if clip is None:
             raise TimelineError(f"Unknown timeline clip: {clip_id}")
         track = self.get_track(clip.track_id)
-        if clip.kind not in {"audio", "voice"} or track is None or track.kind != "audio":
-            raise TimelineError("Volume keyframes require an audio or voice clip on an audio track")
+        if property_name == "volume":
+            if clip.kind not in {"audio", "voice"} or track is None or track.kind != "audio":
+                raise TimelineError("Volume keyframes require an audio or voice clip on an audio track")
+        elif property_name in KEYFRAME_PROPERTY_RANGES and property_name != "volume":
+            if clip.kind not in VISUAL_CLIP_KINDS or track is None or track.kind not in {"video", "overlay", "other"}:
+                raise TimelineError("Visual keyframes require a video, image, or character clip")
+        else:
+            raise TimelineError(f"Unsupported keyframe property: {property_name}")
         if not isinstance(interpolation, str) or interpolation not in KEYFRAME_INTERPOLATIONS:
             raise TimelineError(f"Unsupported keyframe interpolation: {interpolation}")
         requested_time = _number(local_time, "keyframe time")
+        if isinstance(local_time, bool) or isinstance(value, bool):
+            raise TimelineError("Keyframe time and value must be numbers")
         if not 0.0 <= requested_time <= clip.duration:
             raise TimelineError("Keyframe time must be within the clip duration")
         key_value = _number(value, "keyframe value")
-        if isinstance(local_time, bool) or isinstance(value, bool):
-            raise TimelineError("Keyframe time and value must be numbers")
-        if not 0.0 <= key_value <= 1.0:
-            raise TimelineError("Volume keyframe value must be between 0 and 1")
-        key_time = min(clip.duration, max(0.0, round(requested_time * self.frame_rate) / self.frame_rate))
-        replacing = any(abs(item["time"] - key_time) <= 1e-9 for item in clip.keyframes)
+        minimum, maximum = KEYFRAME_PROPERTY_RANGES[property_name]
+        if not minimum <= key_value <= maximum:
+            raise TimelineError(
+                f"{property_name} keyframe value must be between {minimum:g} and {maximum:g}"
+            )
+        key_time = min(
+            clip.duration,
+            max(0.0, round(requested_time * self.frame_rate) / self.frame_rate),
+        )
+        property_keys = [
+            item for item in clip.keyframes
+            if item.get("property", "volume") == property_name
+        ]
+        replacing = any(abs(item["time"] - key_time) <= 1e-9 for item in property_keys)
         if not replacing and len(clip.keyframes) >= MAX_CLIP_KEYFRAMES:
             raise TimelineError(f"A clip cannot contain more than {MAX_CLIP_KEYFRAMES} keyframes")
-        clip.keyframes = [item for item in clip.keyframes if abs(item["time"] - key_time) > 1e-9]
+        clip.keyframes = [
+            item for item in clip.keyframes
+            if not (
+                item.get("property", "volume") == property_name
+                and abs(item["time"] - key_time) <= 1e-9
+            )
+        ]
         keyframe = {
-            "property": "volume", "time": key_time,
-            "value": key_value, "interpolation": interpolation,
+            "property": property_name,
+            "time": key_time,
+            "value": key_value,
+            "interpolation": interpolation,
         }
         clip.keyframes.append(keyframe)
-        clip.keyframes.sort(key=lambda item: item["time"])
+        clip.keyframes.sort(key=lambda item: (item["time"], item["property"]))
         clip.auto_generated = False
         return dict(keyframe)
 
     def remove_keyframe(
-        self, clip_id: str, local_time: float, *, tolerance: float | None = None
+        self,
+        clip_id: str,
+        local_time: float,
+        *,
+        tolerance: float | None = None,
+        property_name: str = "volume",
     ) -> bool:
-        """Remove the nearest keyframe when it is within the supplied tolerance."""
+        """Remove the nearest keyframe for one property within the supplied tolerance."""
         clip = self.get_clip(clip_id)
         if clip is None:
             raise TimelineError(f"Unknown timeline clip: {clip_id}")
-        if clip.kind not in {"audio", "voice"}:
+        if property_name not in KEYFRAME_PROPERTY_RANGES:
+            raise TimelineError(f"Unsupported keyframe property: {property_name}")
+        if property_name == "volume" and clip.kind not in {"audio", "voice"}:
             raise TimelineError("Volume keyframes require an audio or voice clip")
+        if property_name != "volume" and clip.kind not in VISUAL_CLIP_KINDS:
+            raise TimelineError("Visual keyframes require a video, image, or character clip")
         sample_time = _number(local_time, "keyframe time")
         limit = max(1e-6, 0.5 / self.frame_rate) if tolerance is None else _number(
             tolerance, "keyframe removal tolerance"
         )
         if limit < 0.0:
             raise TimelineError("Keyframe removal tolerance cannot be negative")
-        if not clip.keyframes:
+        property_keys = [
+            item for item in clip.keyframes
+            if item.get("property", "volume") == property_name
+        ]
+        if not property_keys:
             return False
-        nearest = min(clip.keyframes, key=lambda item: abs(item["time"] - sample_time))
+        nearest = min(property_keys, key=lambda item: abs(item["time"] - sample_time))
         if abs(nearest["time"] - sample_time) > limit:
             return False
         clip.keyframes.remove(nearest)
         clip.auto_generated = False
         return True
+
+    def set_visual_transform(
+        self,
+        clip_id: str,
+        *,
+        position_x: float | None = None,
+        position_y: float | None = None,
+        scale: float = 1.0,
+        rotation_deg: float = 0.0,
+        opacity: float | None = None,
+    ) -> TimelineClip:
+        """Set the base transform for a video, image, or character clip."""
+        clip = self.get_clip(clip_id)
+        if clip is None:
+            raise TimelineError(f"Unknown timeline clip: {clip_id}")
+        if clip.kind not in VISUAL_CLIP_KINDS:
+            raise TimelineError("Visual transforms require a video, image, or character clip")
+        (
+            clip.position_x,
+            clip.position_y,
+            clip.scale,
+            clip.rotation_deg,
+        ) = _validate_character_transform(
+            clip.kind, position_x, position_y, scale, rotation_deg
+        )
+        if opacity is not None:
+            normalized_opacity = _number(opacity, "clip opacity")
+            if not 0.0 <= normalized_opacity <= 1.0:
+                raise TimelineError("Clip opacity must be between 0 and 1")
+            clip.opacity = normalized_opacity
+        return clip
 
     def set_character_transform(
         self,
@@ -1028,15 +1143,13 @@ class TimelineModel:
             raise TimelineError(f"Unknown timeline clip: {clip_id}")
         if clip.kind != "character":
             raise TimelineError("Visual transforms require a character clip")
-        (
-            clip.position_x,
-            clip.position_y,
-            clip.scale,
-            clip.rotation_deg,
-        ) = _validate_character_transform(
-            clip.kind, position_x, position_y, scale, rotation_deg
+        return self.set_visual_transform(
+            clip_id,
+            position_x=position_x,
+            position_y=position_y,
+            scale=scale,
+            rotation_deg=rotation_deg,
         )
-        return clip
 
     def split_clip(self, clip_id: str, at_seconds: float) -> tuple[TimelineClip, TimelineClip]:
         clip = self.get_clip(clip_id)
@@ -1048,41 +1161,49 @@ class TimelineModel:
         left_duration = split_at - clip.start
         original_keyframes = [dict(item) for item in clip.keyframes]
         split_local_time = split_at - clip.start
-        split_volume = clip.keyframed_value("volume", split_local_time)
-        exact_keyframe = next(
-            (
-                item for item in original_keyframes
-                if abs(item["time"] - split_local_time) <= 1e-9
-            ),
-            None,
-        )
-        split_segment = next(
-            (
-                (left, right) for left, right in zip(
-                    original_keyframes, original_keyframes[1:]
-                )
-                if left["time"] < split_local_time < right["time"]
-            ),
-            None,
-        )
         left_keyframes: list[dict[str, Any]] = []
         right_keyframes: list[dict[str, Any]] = []
-        if original_keyframes:
-            left_keyframes = [
+        property_names = sorted({item.get("property", "volume") for item in original_keyframes})
+        for property_name in property_names:
+            property_keys = [
                 dict(item) for item in original_keyframes
+                if item.get("property", "volume") == property_name
+            ]
+            if not property_keys:
+                continue
+            split_value = clip.keyframed_value(property_name, split_local_time)
+            exact_keyframe = next(
+                (
+                    item for item in property_keys
+                    if abs(item["time"] - split_local_time) <= 1e-9
+                ),
+                None,
+            )
+            split_segment = next(
+                (
+                    (left, right) for left, right in zip(property_keys, property_keys[1:])
+                    if left["time"] < split_local_time < right["time"]
+                ),
+                None,
+            )
+            left_property_keys = [
+                dict(item) for item in property_keys
                 if item["time"] < left_duration - 1e-9
             ]
             left_boundary = {
-                "property": "volume", "time": left_duration,
-                "value": split_volume, "interpolation": "linear",
+                "property": property_name,
+                "time": left_duration,
+                "value": split_value,
+                "interpolation": "linear",
             }
             right_anchor = {
-                "property": "volume", "time": 0.0,
-                "value": split_volume, "interpolation": "linear",
+                "property": property_name,
+                "time": 0.0,
+                "value": split_value,
+                "interpolation": "linear",
             }
+            right_property_keys: list[dict[str, Any]] = []
             if exact_keyframe is not None:
-                # A split on an existing key keeps both incoming and outgoing
-                # interpolation metadata on the new clip boundaries.
                 left_boundary.update(exact_keyframe)
                 left_boundary["time"] = left_duration
                 right_anchor.update(exact_keyframe)
@@ -1094,8 +1215,6 @@ class TimelineModel:
                     / (right_key["time"] - left_key["time"])
                 )
                 if left_key["interpolation"] in {"ease_in_out", "cubic"}:
-                    # Split the cubic Bezier representation with de Casteljau.
-                    # This preserves the exact easing shape on both clips.
                     if left_key["interpolation"] == "ease_in_out":
                         start_tangent = end_tangent = 0.0
                     else:
@@ -1108,17 +1227,18 @@ class TimelineModel:
                     lerp = lambda a, b: a + (b - a) * progress
                     q0, q1, q2 = lerp(p0, p1), lerp(p1, p2), lerp(p2, p3)
                     r0, r1 = lerp(q0, q1), lerp(q1, q2)
-                    split_value = lerp(r0, r1)
+                    split_curve_value = lerp(r0, r1)
                     left_out = 3.0 * (q0 - p0)
-                    left_in = 3.0 * (split_value - r0)
-                    right_out = 3.0 * (r1 - split_value)
+                    left_in = 3.0 * (split_curve_value - r0)
+                    right_out = 3.0 * (r1 - split_curve_value)
                     right_in = 3.0 * (p3 - q2)
-                    left_keyframes[-1]["interpolation"] = "cubic"
-                    left_keyframes[-1]["out_tangent"] = left_out
-                    left_boundary["value"] = split_value
+                    if left_property_keys:
+                        left_property_keys[-1]["interpolation"] = "cubic"
+                        left_property_keys[-1]["out_tangent"] = left_out
+                    left_boundary["value"] = split_curve_value
                     left_boundary["in_tangent"] = left_in
                     right_anchor.update({
-                        "value": split_value,
+                        "value": split_curve_value,
                         "interpolation": "cubic",
                         "out_tangent": right_out,
                     })
@@ -1127,22 +1247,26 @@ class TimelineModel:
                         "time": right_key["time"] - left_duration,
                         "in_tangent": right_in,
                     }
-                    right_keyframes = [right_anchor, next_key]
-                    right_keyframes.extend(
+                    right_property_keys = [right_anchor, next_key]
+                    right_property_keys.extend(
                         {**item, "time": item["time"] - left_duration}
-                        for item in original_keyframes
+                        for item in property_keys
                         if item["time"] > right_key["time"] + 1e-9
                     )
                 else:
                     right_anchor["interpolation"] = left_key["interpolation"]
-            if not right_keyframes:
-                right_keyframes = [right_anchor]
-                right_keyframes.extend(
+            if not right_property_keys:
+                right_property_keys = [right_anchor]
+                right_property_keys.extend(
                     {**item, "time": item["time"] - left_duration}
-                    for item in original_keyframes
+                    for item in property_keys
                     if item["time"] > left_duration + 1e-9
                 )
-            left_keyframes.append(left_boundary)
+            left_property_keys.append(left_boundary)
+            left_keyframes.extend(left_property_keys)
+            right_keyframes.extend(right_property_keys)
+        left_keyframes.sort(key=lambda item: (item["time"], item["property"]))
+        right_keyframes.sort(key=lambda item: (item["time"], item["property"]))
         right = TimelineClip(
             id=uuid.uuid4().hex,
             track_id=clip.track_id,
@@ -1164,6 +1288,7 @@ class TimelineModel:
             scale=clip.scale,
             rotation_deg=clip.rotation_deg,
             keyframes=right_keyframes,
+            opacity=clip.opacity,
         )
         clip.duration = left_duration
         clip.keyframes = left_keyframes

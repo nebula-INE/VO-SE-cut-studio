@@ -912,3 +912,62 @@ def test_empty_extra_motion_track_does_not_disable_single_track_sharing():
 
     assert _motion_entries_for_character(model, actor_a, entries) == entries
     assert _motion_entries_for_character(model, actor_b, entries) == entries
+
+def test_video_visual_keyframes_compile_to_frame_evaluated_ffmpeg_filters(
+    tmp_path, monkeypatch
+):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    video_track = next(track for track in model.tracks if track.kind == "video")
+    clip = model.add_clip(
+        video_track.id, "video", "animated scene", 2.0, asset_id="scene.mp4"
+    )
+    for property_name, start_value, end_value in (
+        ("position_x", 0.1, 0.9),
+        ("position_y", 0.2, 0.8),
+        ("scale", 1.0, 1.5),
+        ("opacity", 1.0, 0.35),
+        ("rotation_deg", -15.0, 15.0),
+    ):
+        model.set_keyframe(clip.id, 0.0, start_value, property_name=property_name)
+        model.set_keyframe(clip.id, 2.0, end_value, property_name=property_name)
+
+    source = tmp_path / "scene.mp4"
+    source.write_bytes(b"video fixture")
+    output = tmp_path / "animated.mp4"
+    executable = tmp_path / "ffmpeg"
+    executable.write_bytes(b"fake ffmpeg")
+    captured = {}
+
+    monkeypatch.setattr(
+        timeline_video_render, "find_ffmpeg_executable", lambda *_args: str(executable)
+    )
+    monkeypatch.setattr(
+        timeline_video_render, "probe_video_dimensions", lambda *_args, **_kwargs: (1280, 720)
+    )
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        if "-filter_complex_script" in command:
+            script = Path(command[command.index("-filter_complex_script") + 1])
+            captured["graph"] = script.read_text(encoding="utf-8")
+        else:
+            captured["graph"] = command[command.index("-filter_complex") + 1]
+        Path(command[-1]).write_bytes(b"animated mp4")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(timeline_video_render.subprocess, "run", fake_run)
+    render_timeline_video(
+        model,
+        lambda _clip: source,
+        output,
+        ffmpeg_path=executable,
+    )
+
+    graph = captured["graph"]
+    assert "scale=w='iw*min(1280/iw,720/ih)*(" in graph
+    assert "rotate=a='" in graph
+    assert "lut=a='val*(" in graph
+    assert "overlay=x='(W-w)*(if(lt(t," in graph
+    assert "y='(H-h)*(if(lt(t," in graph
+    assert ":eval=frame:" in graph
+    assert output.read_bytes() == b"animated mp4"

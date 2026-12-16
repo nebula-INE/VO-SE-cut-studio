@@ -166,7 +166,7 @@ def test_character_transform_controls_edit_selected_character_clip(qapp):
     editor.deleteLater()
 
 
-def test_character_transform_controls_are_disabled_for_non_character_or_locked_clip(qapp):
+def test_visual_transform_controls_support_video_and_remain_disabled_on_locked_tracks(qapp):
     model = TimelineModel.create_default()
     video_track = next(item for item in model.tracks if item.kind == "video")
     overlay = next(item for item in model.tracks if item.kind == "overlay")
@@ -175,7 +175,10 @@ def test_character_transform_controls_are_disabled_for_non_character_or_locked_c
     editor = TimelineEditorWidget(model)
 
     editor.canvas._set_selected_clip(video.id)
-    assert not editor.auto_character_position_checkbox.isEnabled()
+    assert editor.auto_character_position_checkbox.isEnabled()
+    editor.auto_character_position_checkbox.setChecked(False)
+    editor.position_x_spinbox.setValue(25.0)
+    assert video.position_x == pytest.approx(0.25)
 
     overlay.locked = True
     editor.canvas._set_selected_clip(actor.id)

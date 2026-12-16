@@ -42,3 +42,11 @@ MP4 export retains its existing offline frame-based lip-sync path. Preview analy
 - Hold Alt and drag inside a selected clip to change its source in-point without moving the clip on the timeline or changing its duration.
 - When a grouped or multi-selected set is slipped, every selected clip receives the same source-time offset. The whole operation is validated before any clip changes.
 - Source in-points are clamped at zero; locked tracks cannot be slipped. Undo/redo restores the previous source offsets.
+
+## Visual transform keyframes
+
+- Select a video, image, or character clip, move the playhead inside it, and choose X位置, Y位置, サイズ, 不透明度, or 回転 in the キーフレーム property selector.
+- Enter the value and add a keyframe. Position and opacity use percentages, size uses 10–250%, and rotation uses degrees. Values are frame-snapped and stored relative to the clip start.
+- Each property has its own key at a given frame, so position, size, opacity, and rotation can all be animated independently. Linear, hold, and ease-in-out interpolation are available.
+- Keyframe markers are shown on the clip. Removing a keyframe affects only the selected property; Undo/Redo, project save/load, duplication, trimming, and splitting preserve the animation.
+- MP4 export evaluates animated scale, rotation, alpha, and stage position per frame. Clips without animated transforms retain their existing default composition and character auto-layout.

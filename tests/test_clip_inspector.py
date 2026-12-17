@@ -93,6 +93,19 @@ def test_inspector_disables_editing_for_locked_or_multi_selection(qapp):
     inspector.deleteLater()
 
 
+def test_inspector_shows_transform_controls_for_video_and_image(qapp):
+    for kind in ("video", "image"):
+        clip, track = _clip(kind)
+        inspector = ClipInspectorWidget()
+        inspector.set_selection(clip, track, None, None)
+
+        assert not inspector.character_group.isHidden()
+        assert inspector.apply_character_button.isEnabled()
+
+        inspector.close()
+        inspector.deleteLater()
+
+
 def test_inspector_emits_character_transform_payload(qapp):
     clip, track = _clip("character")
     inspector = ClipInspectorWidget()
@@ -105,6 +118,7 @@ def test_inspector_emits_character_transform_payload(qapp):
     inspector.position_y_spinbox.setValue(70.0)
     inspector.scale_spinbox.setValue(135.0)
     inspector.rotation_spinbox.setValue(-22.5)
+    inspector.opacity_spinbox.setValue(65.0)
     inspector.apply_character_button.click()
 
     assert edits[0][0] == "clip-1"
@@ -113,6 +127,7 @@ def test_inspector_emits_character_transform_payload(qapp):
         "position_y": 0.7,
         "scale": 1.35,
         "rotation_deg": -22.5,
+        "opacity": 0.65,
     }
 
     inspector.close()

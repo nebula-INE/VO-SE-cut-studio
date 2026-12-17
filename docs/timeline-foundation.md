@@ -50,3 +50,11 @@ MP4 export retains its existing offline frame-based lip-sync path. Preview analy
 - Each property has its own key at a given frame, so position, size, opacity, and rotation can all be animated independently. Linear, hold, and ease-in-out interpolation are available.
 - Keyframe markers are shown on the clip. Removing a keyframe affects only the selected property; Undo/Redo, project save/load, duplication, trimming, and splitting preserve the animation.
 - MP4 export evaluates animated scale, rotation, alpha, and stage position per frame. Clips without animated transforms retain their existing default composition and character auto-layout.
+
+
+## Direct preview transform editing
+
+- Select one unlocked video or image clip and pause playback. A transform outline appears in the preview.
+- Drag inside the outline to move the clip. Drag the lower-right square to resize proportionally, or drag the round handle above the top edge to rotate.
+- The X/Y, size, rotation, and opacity controls in the clip inspector remain available for precise numeric edits. Dragging updates the matching visual keyframe when that property already has keyframes; otherwise it updates the clip's base transform.
+- One drag is stored as a single Undo/Redo operation. Playback and locked tracks disable direct manipulation to prevent accidental edits.

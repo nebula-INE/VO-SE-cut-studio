@@ -55,6 +55,6 @@ MP4 export retains its existing offline frame-based lip-sync path. Preview analy
 ## Direct preview transform editing
 
 - Select one unlocked video or image clip and pause playback. A transform outline appears in the preview.
-- Drag inside the outline to move the clip. Drag the lower-right square to resize proportionally, or drag the round handle above the top edge to rotate.
+- Drag inside the outline to move the clip. Drag any corner square to resize proportionally, or drag the round handle above the top edge to rotate.
 - The X/Y, size, rotation, and opacity controls in the clip inspector remain available for precise numeric edits. Dragging updates the matching visual keyframe when that property already has keyframes; otherwise it updates the clip's base transform.
 - One drag is stored as a single Undo/Redo operation. Playback and locked tracks disable direct manipulation to prevent accidental edits.

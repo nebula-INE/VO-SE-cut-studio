@@ -1,11 +1,7 @@
 from __future__ import annotations
 
 import os
-import sys
-import types
-
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.modules.setdefault("aural_engine", types.SimpleNamespace(VideoDecoder=object))
 
 import numpy as np
 import pytest

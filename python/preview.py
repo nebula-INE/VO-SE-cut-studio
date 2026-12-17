@@ -31,7 +31,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import aural_engine
+try:
+    import aural_engine
+except ImportError:  # Preview overlays and editing remain usable without the native decoder.
+    aural_engine = None
 from axral_theme import apply_axral_theme
 
 try:
@@ -415,7 +418,11 @@ class VideoPreviewWidget(QLabel):
         rotation_offset = max(28.0, width * 0.035)
         if math.hypot(local_x, local_y + half_height + rotation_offset) <= radius * 1.6:
             return "rotate"
-        if math.hypot(local_x - half_width, local_y - half_height) <= radius * 1.8:
+        if any(
+            math.hypot(local_x - corner_x, local_y - corner_y) <= radius * 1.8
+            for corner_x in (-half_width, half_width)
+            for corner_y in (-half_height, half_height)
+        ):
             return "scale"
         if abs(local_x) <= half_width and abs(local_y) <= half_height:
             return "move"
@@ -658,6 +665,9 @@ class PreviewPanel(QWidget):
     def open_video(self, video_path: str) -> bool:
         """動画ファイルを開いて再生を開始する。失敗時はFalseを返す。"""
         self.close_video()
+        if aural_engine is None:
+            self.preview.setText("動画エンジンが利用できません。アプリを再インストールしてください。")
+            return False
 
         decoder = aural_engine.VideoDecoder()
         if not decoder.open(video_path):

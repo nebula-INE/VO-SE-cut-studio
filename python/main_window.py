@@ -892,7 +892,15 @@ class MainWindow(QMainWindow):
             except (OSError, ProjectError, ValueError) as exc:
                 asset_path = f"{asset.path} ({exc})"
         self.clip_inspector.set_selection(
-            clip, track, asset, asset_path, selection_count=1
+            clip,
+            track,
+            asset,
+            asset_path,
+            selection_count=1,
+            local_time=min(
+                max(0.0, self.timeline_panel.playhead_seconds - clip.start),
+                clip.duration,
+            ),
         )
 
     def _sync_preview_transform_selection(
@@ -1057,13 +1065,48 @@ class MainWindow(QMainWindow):
 
             character = changes.get("character")
             if isinstance(character, dict):
+                local_time = min(
+                    max(0.0, self.timeline_panel.playhead_seconds - clip.start),
+                    clip.duration,
+                )
+                animated = {
+                    item.get("property", "volume") for item in clip.keyframes
+                }
+                values = {
+                    "position_x": character.get("position_x"),
+                    "position_y": character.get("position_y"),
+                    "scale": float(character["scale"]),
+                    "rotation_deg": float(character["rotation_deg"]),
+                    "opacity": float(character.get("opacity", clip.opacity)),
+                }
+                for property_name, value in values.items():
+                    if property_name not in animated or value is None:
+                        continue
+                    current_value = clip.keyframed_value(property_name, local_time)
+                    if not math.isclose(
+                        float(value), current_value, rel_tol=0.0, abs_tol=1e-4
+                    ):
+                        self.timeline_panel.model.set_keyframe(
+                            clip_id, local_time, float(value),
+                            property_name=property_name,
+                        )
+                position_animated = bool(
+                    {"position_x", "position_y"} & animated
+                )
                 self.timeline_panel.model.set_visual_transform(
                     clip_id,
-                    position_x=character.get("position_x"),
-                    position_y=character.get("position_y"),
-                    scale=float(character["scale"]),
-                    rotation_deg=float(character["rotation_deg"]),
-                    opacity=float(character.get("opacity", clip.opacity)),
+                    position_x=(
+                        0.5 if clip.position_x is None else clip.position_x
+                    ) if position_animated else values["position_x"],
+                    position_y=(
+                        0.5 if clip.position_y is None else clip.position_y
+                    ) if position_animated else values["position_y"],
+                    scale=clip.scale if "scale" in animated else values["scale"],
+                    rotation_deg=(
+                        clip.rotation_deg if "rotation_deg" in animated
+                        else values["rotation_deg"]
+                    ),
+                    opacity=clip.opacity if "opacity" in animated else values["opacity"],
                 )
         except (KeyError, TypeError, ValueError, TimelineError) as exc:
             self.statusBar().showMessage(f"クリップ設定を適用できません: {exc}", 7000)

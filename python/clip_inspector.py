@@ -141,6 +141,7 @@ class ClipInspectorWidget(QWidget):
         asset_path: str | Path | None,
         *,
         selection_count: int = 1,
+        local_time: float | None = None,
     ) -> None:
         """Update the displayed clip context; multiple selections stay read-only."""
         blockers = [
@@ -220,23 +221,49 @@ class ClipInspectorWidget(QWidget):
             self.fade_out_spinbox.setMaximum(clip.duration)
             self.fade_in_spinbox.setValue(clip.fade_in)
             self.fade_out_spinbox.setValue(clip.fade_out)
-            automatic = clip.position_x is None or clip.position_y is None
+            keyframed_properties = {
+                item.get("property", "volume") for item in clip.keyframes
+            }
+            keyed_position = bool(
+                {"position_x", "position_y"} & keyframed_properties
+            )
+            automatic = (
+                clip.position_x is None or clip.position_y is None
+            ) and not keyed_position
+            sample_time = min(max(0.0, float(local_time or 0.0)), clip.duration)
+            position_x = (
+                clip.keyframed_value("position_x", sample_time)
+                if local_time is not None else
+                0.5 if clip.position_x is None else clip.position_x
+            )
+            position_y = (
+                clip.keyframed_value("position_y", sample_time)
+                if local_time is not None else
+                0.5 if clip.position_y is None else clip.position_y
+            )
             self.auto_position_checkbox.setChecked(automatic)
-            self.position_x_spinbox.setValue(
-                50.0 if automatic else clip.position_x * 100.0
+            self.auto_position_checkbox.setEnabled(editable and not keyed_position)
+            self.position_x_spinbox.setValue(position_x * 100.0)
+            self.position_y_spinbox.setValue(position_y * 100.0)
+            self.scale_spinbox.setValue(
+                (clip.keyframed_value("scale", sample_time) if local_time is not None else clip.scale) * 100.0
             )
-            self.position_y_spinbox.setValue(
-                50.0 if automatic else clip.position_y * 100.0
+            self.rotation_spinbox.setValue(
+                clip.keyframed_value("rotation_deg", sample_time)
+                if local_time is not None else clip.rotation_deg
             )
-            self.scale_spinbox.setValue(clip.scale * 100.0)
-            self.rotation_spinbox.setValue(clip.rotation_deg)
-            self.opacity_spinbox.setValue(clip.opacity * 100.0)
+            self.opacity_spinbox.setValue(
+                (clip.keyframed_value("opacity", sample_time) if local_time is not None else clip.opacity) * 100.0
+            )
 
         self._on_auto_position_toggled(self.auto_position_checkbox.isChecked())
         del blockers
 
     def _on_auto_position_toggled(self, automatic: bool) -> None:
-        enabled = self._clip_id is not None and self.auto_position_checkbox.isEnabled()
+        enabled = self._clip_id is not None and (
+            self.auto_position_checkbox.isEnabled()
+            or self.position_x_spinbox.isEnabled()
+        )
         self.position_x_spinbox.setEnabled(enabled and not automatic)
         self.position_y_spinbox.setEnabled(enabled and not automatic)
 

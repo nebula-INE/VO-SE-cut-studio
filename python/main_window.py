@@ -2797,14 +2797,11 @@ class MainWindow(QMainWindow):
         if not motion_tracks:
             motion_tracks = [model.add_track("Motion 1", "motion")]
         if len(character_tracks) > 1 and len(motion_tracks) > 1:
-            if character_track_index >= len(motion_tracks):
-                QMessageBox.warning(
-                    self,
-                    "Motionトラックが不足しています",
-                    "複数キャラクターを個別に動かすには、キャラクターの順番に"
-                    "対応するMotionトラックを追加してください。",
+            while len(motion_tracks) <= character_track_index:
+                next_index = len(motion_tracks) + 1
+                motion_tracks.append(
+                    model.add_track(f"Motion {next_index}", "motion")
                 )
-                return
             motion_track = motion_tracks[character_track_index]
         else:
             motion_track = next(
@@ -2897,7 +2894,10 @@ class MainWindow(QMainWindow):
             )
         finally:
             if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _record_motion_head(self, x: float, y: float, tilt_deg: float) -> None:
         if self._motion_capture_recorder.is_recording:

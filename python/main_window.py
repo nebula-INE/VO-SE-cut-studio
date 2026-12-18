@@ -908,7 +908,19 @@ class MainWindow(QMainWindow):
                 resolved_asset_path = self._project.resolve_asset(asset)
                 asset_path = str(resolved_asset_path)
                 if clip.kind == "motion" and resolved_asset_path.is_file():
-                    motion_keyframes = load_motion_file(resolved_asset_path)
+                    stat = resolved_asset_path.stat()
+                    cached = self._vrm_motion_cache.get(asset.id)
+                    if (
+                        cached is None
+                        or cached[0] != str(resolved_asset_path)
+                        or cached[1] != stat.st_mtime_ns
+                    ):
+                        motion_keyframes = load_motion_file(resolved_asset_path)
+                        self._vrm_motion_cache[asset.id] = (
+                            str(resolved_asset_path), stat.st_mtime_ns, motion_keyframes
+                        )
+                    else:
+                        motion_keyframes = cached[2]
             except (OSError, ProjectError, CharacterMotionError, ValueError) as exc:
                 asset_path = f"{asset.path} ({exc})" if asset_path is None else asset_path
         self.clip_inspector.set_selection(

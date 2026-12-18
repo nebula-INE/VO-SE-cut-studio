@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
 from lipsync import LipSyncFrame
-from timeline_lipsync import timeline_lipsync_state
+from timeline_lipsync import bake_voice_clip_motion_keyframes, timeline_lipsync_state
 from timeline_model import TimelineModel
 
 
@@ -185,3 +187,42 @@ def test_muting_first_voice_track_does_not_shift_second_character_to_it():
     )
 
     assert second == {"mouth_openness": 0.9, "vowels": {"O": 0.9}}
+
+
+
+def test_bake_voice_clip_motion_keyframes_preserves_source_offset_and_fades():
+    model, voice, _frames = _model_with_character_and_voice()
+    voice.duration = 1.0
+    voice.source_in = 0.5
+    voice.volume = 0.8
+    voice.fade_in = 0.5
+    voice.fade_out = 0.5
+    frames = [
+        LipSyncFrame(0.0, 0.1, {"A": 0.1}),
+        LipSyncFrame(0.5, 0.6, {"A": 0.4, "I": 0.2}),
+        LipSyncFrame(1.0, 1.0, {"O": 0.9}),
+        LipSyncFrame(1.5, 0.7, {"E": 0.5}),
+    ]
+
+    keyframes = bake_voice_clip_motion_keyframes(
+        model, voice, frames, fps=10.0
+    )
+
+    assert keyframes[0]["time"] == pytest.approx(0.0)
+    assert keyframes[0]["mouth_openness"] == pytest.approx(0.0)
+    midpoint = next(item for item in keyframes if item["time"] == pytest.approx(0.5))
+    assert midpoint["mouth_openness"] == pytest.approx(0.8)
+    assert midpoint["vowels"] == {"O": pytest.approx(0.72)}
+    assert keyframes[-1]["time"] == pytest.approx(voice.duration)
+    assert keyframes[-1]["mouth_openness"] == pytest.approx(0.0)
+
+
+def test_bake_voice_clip_motion_keyframes_rejects_non_voice_and_empty_analysis():
+    model, voice, frames = _model_with_character_and_voice()
+    video_track = next(track for track in model.tracks if track.kind == "overlay")
+    character = next(clip for clip in model.clips if clip.kind == "character")
+
+    with pytest.raises(ValueError, match="Voice"):
+        bake_voice_clip_motion_keyframes(model, character, frames)
+    with pytest.raises(ValueError, match="解析"):
+        bake_voice_clip_motion_keyframes(model, voice, [])

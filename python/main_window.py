@@ -1172,7 +1172,7 @@ class MainWindow(QMainWindow):
                 float(change["value"]) if change.get("value") is not None else None,
                 source_time=(
                     None if source_time is None
-                    else round(float(source_time) * fps) / fps
+                    else float(source_time)
                 ),
                 delete=action == "delete",
             )

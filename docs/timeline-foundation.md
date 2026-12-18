@@ -29,6 +29,13 @@ The preview respects voice clip source-in offsets, clip boundaries, gain and fad
 
 MP4 export retains its existing offline frame-based lip-sync path. Preview analysis is cached by source path, size, modification time, and timeline frame rate.
 
+### Bake lip-sync into a reusable Motion take
+
+- Select one Voice clip and choose **タイムライン → 選択したVoiceからリップシンクMotionを生成**.
+- The analyzed A/I/U/E/O and mouth-openness curves are sampled at the project frame rate and saved as a normal `.motion.json` asset on the Motion track paired with the selected character.
+- Baking follows the Voice clip's source-in offset, clip volume automation, fade-in, and fade-out. The generated take is clip-local and retains an exact final keyframe at the Voice clip's duration.
+- The project stores the generated motion as a managed asset. It can continue driving the character after the source Voice clip is muted or removed; regenerating after changing the Voice clip requires deleting or replacing the previous take.
+- With multiple character and Motion tracks, each track keeps its position in the pairing order, including empty Motion tracks. This prevents an actor's take from shifting to another character when tracks are populated in a different order.
 
 ## Audio volume automation
 

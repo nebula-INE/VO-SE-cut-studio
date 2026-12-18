@@ -172,7 +172,6 @@ def test_first_vrm_pose_interpolates_from_neutral_transform(tmp_path):
     assert state["vrm"]["head"]["rotation"][2] == pytest.approx(math.sin(math.pi / 8))
 
 
-
 def test_edit_motion_curve_keyframe_moves_a_point_and_preserves_other_channels():
     frames = [
         {

@@ -176,19 +176,30 @@ def _motion_entries_for_character(
             for clip in model.clips
         )
     ]
+    # Every Motion track reserves its index, even before its first clip is
+    # added. Otherwise adding an actor-2 take first would silently bind it to
+    # actor 1 because empty earlier tracks disappeared from the pairing list.
     motion_tracks = [
-        track
-        for track in model.tracks
-        if track.kind == "motion"
-        and any(
-            clip.kind == "motion" and clip.track_id == track.id
-            for clip in model.clips
-        )
+        track for track in model.tracks if track.kind == "motion"
+    ]
+    populated_motion_track_ids = {
+        clip.track_id for clip in model.clips if clip.kind == "motion"
+    }
+    populated_motion_tracks = [
+        track for track in motion_tracks if track.id in populated_motion_track_ids
     ]
 
-    # Preserve the original one-motion-track workflow: the same motion is
-    # available to each character track that overlaps it.
-    if len(character_tracks) <= 1 or len(motion_tracks) <= 1:
+    # Backward compatibility: one populated first Motion track remains shared
+    # even if the user has added empty Motion tracks. A take placed only on
+    # Motion 2+ is actor-specific, so empty earlier slots must still count.
+    single_first_track_is_shared = (
+        len(populated_motion_tracks) == 1
+        and bool(motion_tracks)
+        and populated_motion_tracks[0].id == motion_tracks[0].id
+    )
+    if len(character_tracks) <= 1 or single_first_track_is_shared:
+        return overlapping
+    if len(motion_tracks) <= 1:
         return overlapping
 
     character_track_index = next(

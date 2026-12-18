@@ -971,3 +971,33 @@ def test_video_visual_keyframes_compile_to_frame_evaluated_ffmpeg_filters(
     assert "y='(H-h)*(if(lt(t," in graph
     assert ":eval=frame:" in graph
     assert output.read_bytes() == b"animated mp4"
+
+
+def test_motion_track_pairing_keeps_empty_track_slots():
+    from timeline_video_render import _motion_entries_for_character
+
+    model = TimelineModel.create_default()
+    character_track_one = next(
+        track for track in model.tracks if track.kind == "overlay"
+    )
+    motion_track_one = next(
+        track for track in model.tracks if track.kind == "motion"
+    )
+    character_track_two = model.add_track("Overlay 2", "overlay")
+    motion_track_two = model.add_track("Motion 2", "motion")
+    character_one = model.add_clip(
+        character_track_one.id, "character", "actor one", 2.0,
+        script_line_id="__aural_builtin_2d_character__",
+    )
+    character_two = model.add_clip(
+        character_track_two.id, "character", "actor two", 2.0,
+        asset_id="actor-two.vrm",
+    )
+    motion_two = model.add_clip(
+        motion_track_two.id, "motion", "actor two lipsync", 2.0,
+        asset_id="motion-two",
+    )
+    entries = [(motion_two, [{"time": 0.0}])]
+
+    assert _motion_entries_for_character(model, character_one, entries) == []
+    assert _motion_entries_for_character(model, character_two, entries) == entries

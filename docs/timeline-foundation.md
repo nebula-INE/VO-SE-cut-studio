@@ -35,7 +35,7 @@ MP4 export retains its existing offline frame-based lip-sync path. Preview analy
 - The analyzed A/I/U/E/O and mouth-openness curves are sampled at the project frame rate and saved as a normal `.motion.json` asset on the Motion track paired with the selected character.
 - Baking follows the Voice clip's source-in offset, clip volume automation, fade-in, and fade-out. The generated take is clip-local and retains an exact final keyframe at the Voice clip's duration.
 - The project stores the generated motion as a managed asset. It can continue driving the character after the source Voice clip is muted or removed; regenerating after changing the Voice clip requires deleting or replacing the previous take.
-- With multiple character and Motion tracks, each track keeps its position in the pairing order, including empty Motion tracks. This prevents an actor's take from shifting to another character when tracks are populated in a different order.
+- With independent Voice tracks, each character receives a matching Motion track. Motion tracks keep their position in the pairing order, including empty earlier tracks, so placing actor 2's take first still targets actor 2. For backward compatibility, a single take on the first Motion track remains shared with all characters even when later Motion tracks are empty.
 
 ## Audio volume automation
 

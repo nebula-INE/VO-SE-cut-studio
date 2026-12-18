@@ -178,7 +178,6 @@ def test_inspector_emits_audio_gain_and_fade_settings(qapp):
     inspector.deleteLater()
 
 
-
 def test_motion_inspector_lists_and_edits_selected_lip_sync_key(qapp):
     clip, track = _clip("motion")
     track.kind = "motion"

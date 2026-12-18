@@ -212,7 +212,8 @@ def test_bake_voice_clip_motion_keyframes_preserves_source_offset_and_fades():
     assert keyframes[0]["mouth_openness"] == pytest.approx(0.0)
     midpoint = next(item for item in keyframes if item["time"] == pytest.approx(0.5))
     assert midpoint["mouth_openness"] == pytest.approx(0.8)
-    assert midpoint["vowels"] == {"O": pytest.approx(0.72)}
+    assert list(midpoint["vowels"]) == ["O"]
+    assert midpoint["vowels"]["O"] == pytest.approx(0.72)
     assert keyframes[-1]["time"] == pytest.approx(voice.duration)
     assert keyframes[-1]["mouth_openness"] == pytest.approx(0.0)
 

@@ -176,3 +176,63 @@ def test_inspector_emits_audio_gain_and_fade_settings(qapp):
 
     inspector.close()
     inspector.deleteLater()
+
+
+
+def test_motion_inspector_lists_and_edits_selected_lip_sync_key(qapp):
+    clip, track = _clip("motion")
+    track.kind = "motion"
+    frames = [
+        {"time": 0.0, "mouth_openness": 0.1, "vowels": {"A": 0.1}},
+        {"time": 0.5, "mouth_openness": 0.8, "vowels": {"A": 0.6}},
+    ]
+    inspector = ClipInspectorWidget()
+    inspector.set_selection(
+        clip, track, None, "take.motion.json",
+        motion_keyframes=frames, motion_time=0.5,
+    )
+    assert not inspector.motion_group.isHidden()
+    assert inspector.motion_points_list.count() == 2
+    assert inspector.motion_time_spinbox.value() == pytest.approx(0.5)
+
+    inspector.motion_points_list.setCurrentRow(1)
+    assert inspector.motion_time_spinbox.value() == pytest.approx(0.5)
+    inspector.motion_time_spinbox.setValue(0.75)
+    inspector.motion_value_spinbox.setValue(0.95)
+    edits = []
+    inspector.edit_requested.connect(
+        lambda clip_id, payload: edits.append((clip_id, payload))
+    )
+    inspector.motion_upsert_button.click()
+
+    assert edits == [(
+        "clip-1",
+        {
+            "motion_keyframe": {
+                "action": "upsert",
+                "channel": "mouth_openness",
+                "source_time": 0.5,
+                "time": 0.75,
+                "value": 0.95,
+            }
+        },
+    )]
+    inspector.close()
+    inspector.deleteLater()
+
+
+def test_motion_inspector_disables_edits_for_locked_tracks(qapp):
+    clip, track = _clip("motion")
+    track.kind = "motion"
+    track.locked = True
+    inspector = ClipInspectorWidget()
+    inspector.set_selection(
+        clip, track, None, "take.motion.json",
+        motion_keyframes=[{"time": 0.0, "mouth_openness": 0.5}],
+    )
+
+    assert not inspector.motion_upsert_button.isEnabled()
+    assert not inspector.motion_time_spinbox.isEnabled()
+    assert inspector.motion_points_list.isEnabled()
+    inspector.close()
+    inspector.deleteLater()

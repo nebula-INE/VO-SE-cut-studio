@@ -82,6 +82,7 @@ from timeline_video_render import (
 )
 from character_motion import (
     CharacterMotionError,
+    edit_motion_curve_keyframe,
     load_motion_file,
     sample_motion,
     save_motion_file,
@@ -896,21 +897,29 @@ class MainWindow(QMainWindow):
         track = self.timeline_panel.model.get_track(clip.track_id)
         asset = self._project.get_asset(clip.asset_id) if clip.asset_id else None
         asset_path = None
+        motion_keyframes = None
+        local_time = min(
+            max(0.0, self.timeline_panel.playhead_seconds - clip.start),
+            clip.duration,
+        )
+        motion_time = clip.source_in + local_time if clip.kind == "motion" else None
         if asset is not None:
             try:
-                asset_path = str(self._project.resolve_asset(asset))
-            except (OSError, ProjectError, ValueError) as exc:
-                asset_path = f"{asset.path} ({exc})"
+                resolved_asset_path = self._project.resolve_asset(asset)
+                asset_path = str(resolved_asset_path)
+                if clip.kind == "motion" and resolved_asset_path.is_file():
+                    motion_keyframes = load_motion_file(resolved_asset_path)
+            except (OSError, ProjectError, CharacterMotionError, ValueError) as exc:
+                asset_path = f"{asset.path} ({exc})" if asset_path is None else asset_path
         self.clip_inspector.set_selection(
             clip,
             track,
             asset,
             asset_path,
             selection_count=1,
-            local_time=min(
-                max(0.0, self.timeline_panel.playhead_seconds - clip.start),
-                clip.duration,
-            ),
+            local_time=local_time,
+            motion_keyframes=motion_keyframes,
+            motion_time=motion_time,
         )
 
     def _sync_preview_transform_selection(
@@ -1050,6 +1059,11 @@ class MainWindow(QMainWindow):
             self._update_clip_inspector(clip_id)
             return
 
+        motion_change = changes.get("motion_keyframe")
+        if isinstance(motion_change, dict):
+            self._apply_motion_curve_keyframe_edit(clip, track, motion_change)
+            return
+
         try:
             timing = changes.get("timing")
             if isinstance(timing, dict):
@@ -1126,6 +1140,67 @@ class MainWindow(QMainWindow):
         self.timeline_panel.commit_external_edit()
         self._update_clip_inspector(clip_id)
         self._sync_preview_transform_selection(clip_id)
+
+    def _apply_motion_curve_keyframe_edit(
+        self, clip, track, change: dict
+    ) -> None:
+        """Edit a Motion asset curve without mutating unrelated animation data."""
+        if clip.kind != "motion" or clip.asset_id is None:
+            self.statusBar().showMessage("Motionクリップを選択してください", 5000)
+            return
+        if track.kind != "motion" or track.locked:
+            self.statusBar().showMessage("ロック中または不正なMotionトラックです", 5000)
+            return
+
+        asset = self._project.get_asset(clip.asset_id)
+        if asset is None or asset.kind != "motion":
+            self.statusBar().showMessage("Motion素材が見つかりません", 5000)
+            return
+
+        try:
+            source_path = self._project.resolve_asset(asset)
+            frames = load_motion_file(source_path)
+            action = str(change.get("action", "upsert"))
+            channel = str(change["channel"])
+            fps = float(self.timeline_panel.model.frame_rate)
+            timestamp = round(float(change["time"]) * fps) / fps
+            source_time = change.get("source_time")
+            updated = edit_motion_curve_keyframe(
+                frames,
+                channel,
+                timestamp,
+                float(change["value"]) if change.get("value") is not None else None,
+                source_time=(
+                    None if source_time is None
+                    else round(float(source_time) * fps) / fps
+                ),
+                delete=action == "delete",
+            )
+
+            # External linked Motion files are never edited in place. Promote
+            # the project asset to a managed copy before saving the new curve.
+            if not asset.managed:
+                asset = self._project.add_asset(
+                    source_path, "motion", copy_into_project=True
+                )
+                source_path = self._project.resolve_asset(asset)
+
+            save_motion_file(source_path, updated)
+            asset.size_bytes = source_path.stat().st_size
+            self._vrm_motion_cache.pop(asset.id, None)
+            self._mark_project_dirty()
+            self._refresh_project_browser(asset.id)
+            self._update_clip_inspector(clip.id)
+            verb = "削除" if action == "delete" else "更新"
+            self.statusBar().showMessage(
+                f"Motionカーブのキーを{verb}しました。プロジェクトを保存してください。",
+                6000,
+            )
+        except (KeyError, OSError, ProjectError, TypeError, ValueError) as exc:
+            self.statusBar().showMessage(
+                f"Motionカーブを編集できません: {exc}", 7000
+            )
+            self._update_clip_inspector(clip.id)
 
     def _refresh_window_title(self) -> None:
         name = self._project.name or "Untitled"

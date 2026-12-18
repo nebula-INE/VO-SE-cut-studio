@@ -409,3 +409,100 @@ def save_motion_file(path: str | Path, keyframes: list[dict[str, Any]]) -> Path:
             f"Could not save motion file {destination}: {exc}"
         ) from exc
     return destination
+
+
+
+def edit_motion_curve_keyframe(
+    keyframes: list[dict[str, Any]],
+    channel: str,
+    time_sec: float,
+    value: float | None,
+    *,
+    source_time: float | None = None,
+    delete: bool = False,
+) -> list[dict[str, Any]]:
+    """Add, move, update, or remove one editable lip-sync curve point.
+
+    Supported channels are mouth_openness and vowel:A through vowel:O.
+    Other motion fields on the same frame are preserved.
+    """
+    if not isinstance(keyframes, list) or not keyframes:
+        raise CharacterMotionError("Motion keyframes must not be empty")
+
+    if channel == "mouth_openness":
+        field_name = "mouth_openness"
+        vowel_name = None
+    elif isinstance(channel, str) and channel.startswith("vowel:"):
+        vowel_name = channel.partition(":")[2]
+        if vowel_name not in SUPPORTED_VOWELS:
+            raise CharacterMotionError(f"Unsupported motion curve: {channel}")
+        field_name = "vowels"
+    else:
+        raise CharacterMotionError(f"Unsupported motion curve: {channel}")
+
+    timestamp = _finite_number(time_sec, "Motion keyframe time", minimum=0.0)
+    normalized = [
+        _normalize_keyframe(frame, index)
+        for index, frame in enumerate(keyframes)
+    ]
+    normalized.sort(key=lambda frame: frame["time"])
+
+    def find_index(target: float) -> int | None:
+        return next(
+            (
+                index for index, frame in enumerate(normalized)
+                if math.isclose(
+                    float(frame["time"]), target, rel_tol=0.0, abs_tol=1e-6
+                )
+            ),
+            None,
+        )
+
+    original_time = (
+        _finite_number(source_time, "Source keyframe time", minimum=0.0)
+        if source_time is not None else timestamp
+    )
+    original_index = find_index(original_time)
+    if delete or source_time is not None:
+        if original_index is None:
+            raise CharacterMotionError("The selected motion keyframe no longer exists")
+        original = normalized[original_index]
+        if field_name == "mouth_openness":
+            original.pop("mouth_openness", None)
+        else:
+            vowels = original.get("vowels", {})
+            vowels.pop(vowel_name, None)
+            if vowels:
+                original["vowels"] = vowels
+            else:
+                original.pop("vowels", None)
+        if len(original) == 1:
+            normalized.pop(original_index)
+
+    if delete:
+        if not normalized:
+            normalized = [{"time": timestamp}]
+    else:
+        weight = _finite_number(value, "Motion curve value")
+        if not 0.0 <= weight <= 1.0:
+            raise CharacterMotionError("Motion curve value must be between 0 and 1")
+        target_index = find_index(timestamp)
+        if target_index is None:
+            normalized.append({"time": timestamp})
+            target_index = len(normalized) - 1
+        target = normalized[target_index]
+        if field_name == "mouth_openness":
+            target["mouth_openness"] = weight
+        else:
+            vowels = target.setdefault("vowels", {})
+            vowels[vowel_name] = weight
+
+    normalized = [
+        _normalize_keyframe(frame, index)
+        for index, frame in enumerate(normalized)
+    ]
+    normalized.sort(key=lambda frame: frame["time"])
+    times = [frame["time"] for frame in normalized]
+    if not normalized or len(times) != len(set(times)):
+        raise CharacterMotionError("Motion keyframe times must be unique and non-empty")
+    return normalized

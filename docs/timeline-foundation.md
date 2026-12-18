@@ -37,6 +37,13 @@ MP4 export retains its existing offline frame-based lip-sync path. Preview analy
 - The project stores the generated motion as a managed asset. It can continue driving the character after the source Voice clip is muted or removed; regenerating after changing the Voice clip requires deleting or replacing the previous take.
 - With independent Voice tracks, each character receives a matching Motion track. Motion tracks keep their position in the pairing order, including empty earlier tracks, so placing actor 2's take first still targets actor 2. For backward compatibility, a single take on the first Motion track remains shared with all characters even when later Motion tracks are empty.
 
+### Edit baked Motion curves
+
+- Select a Motion clip to show **リップシンクMotionカーブ** in the clip inspector.
+- Choose 口の開き or 母音 A/I/U/E/O. The list shows the stored points for that curve; select a point to edit its Motion-local time and 0–1 value, then choose キー追加 / 更新. The selected point moves when its time is changed. キー削除 removes only the selected channel value and preserves other animation data on that frame.
+- Edited times snap to the project frame rate. The saved Motion file is revalidated and replaced atomically, so malformed values and duplicate frame times are rejected.
+- An externally linked Motion asset is copied into the project's managed assets before its first edit; the original source file remains unchanged. Save the project to persist the managed asset reference. Curve edits update the Motion asset directly and are not part of timeline clip Undo/Redo in this first editor pass.
+
 ## Audio volume automation
 
 - Select one unlocked audio or voice clip and place the playhead inside it.

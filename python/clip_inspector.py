@@ -7,10 +7,14 @@ from pathlib import Path
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -113,6 +117,38 @@ class ClipInspectorWidget(QWidget):
         self.apply_character_button = QPushButton("配置設定を適用")
         character_form.addRow(self.apply_character_button)
 
+        self.motion_group = QGroupBox("リップシンクMotionカーブ")
+        motion_layout = QVBoxLayout(self.motion_group)
+        self.motion_channel_combo = QComboBox()
+        self.motion_channel_combo.addItem("口の開き", "mouth_openness")
+        for vowel in ("A", "I", "U", "E", "O"):
+            self.motion_channel_combo.addItem(f"母音 {vowel}", f"vowel:{vowel}")
+        self.motion_points_list = QListWidget()
+        self.motion_points_list.setMinimumHeight(90)
+        self.motion_points_list.setMaximumHeight(160)
+        self.motion_time_spinbox = _spinbox(0.0, 36000.0, decimals=3, step=0.033, suffix=" s")
+        self.motion_value_spinbox = _spinbox(0.0, 1.0, decimals=3, step=0.05)
+        motion_form = QFormLayout()
+        motion_form.addRow("時間（素材内）", self.motion_time_spinbox)
+        motion_form.addRow("値（0〜1）", self.motion_value_spinbox)
+        motion_buttons = QHBoxLayout()
+        self.motion_upsert_button = QPushButton("キー追加 / 更新")
+        self.motion_delete_button = QPushButton("選択キーを削除")
+        motion_buttons.addWidget(self.motion_upsert_button)
+        motion_buttons.addWidget(self.motion_delete_button)
+        self.motion_status_label = QLabel("Motionカーブを読み込んでいます。")
+        self.motion_status_label.setObjectName("mutedLabel")
+        self.motion_status_label.setWordWrap(True)
+        motion_layout.addWidget(self.motion_channel_combo)
+        motion_layout.addWidget(self.motion_points_list)
+        motion_layout.addLayout(motion_form)
+        motion_layout.addLayout(motion_buttons)
+        motion_layout.addWidget(self.motion_status_label)
+        self._motion_keyframes: list[dict] = []
+        self._motion_loaded = False
+        self._motion_editable = False
+        self._motion_time = 0.0
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(9)
@@ -122,6 +158,7 @@ class ClipInspectorWidget(QWidget):
         layout.addWidget(self.timing_group)
         layout.addWidget(self.audio_group)
         layout.addWidget(self.character_group)
+        layout.addWidget(self.motion_group)
         layout.addStretch(1)
 
         self.apply_timing_button.clicked.connect(self._emit_timing_edit)
@@ -130,6 +167,14 @@ class ClipInspectorWidget(QWidget):
         self.auto_position_checkbox.toggled.connect(
             self._on_auto_position_toggled
         )
+        self.motion_channel_combo.currentIndexChanged.connect(
+            self._refresh_motion_points
+        )
+        self.motion_points_list.currentRowChanged.connect(
+            self._select_motion_point
+        )
+        self.motion_upsert_button.clicked.connect(self._emit_motion_upsert)
+        self.motion_delete_button.clicked.connect(self._emit_motion_delete)
 
         self.set_selection(None, None, None, None, selection_count=0)
 
@@ -142,6 +187,8 @@ class ClipInspectorWidget(QWidget):
         *,
         selection_count: int = 1,
         local_time: float | None = None,
+        motion_keyframes: list[dict] | None = None,
+        motion_time: float | None = None,
     ) -> None:
         """Update the displayed clip context; multiple selections stay read-only."""
         blockers = [
@@ -159,6 +206,8 @@ class ClipInspectorWidget(QWidget):
                 self.scale_spinbox,
                 self.rotation_spinbox,
                 self.opacity_spinbox,
+                self.motion_channel_combo,
+                self.motion_points_list,
             )
         ]
 
@@ -212,6 +261,29 @@ class ClipInspectorWidget(QWidget):
         ):
             control.setEnabled(editable and bool(clip and clip.kind in {"video", "image", "character"}))
 
+        is_motion = bool(clip and clip.kind == "motion")
+        self.motion_group.setVisible(is_motion)
+        self._motion_keyframes = [
+            dict(frame) for frame in (motion_keyframes or [])
+        ]
+        self._motion_loaded = motion_keyframes is not None
+        self._motion_editable = bool(is_motion and editable and self._motion_loaded)
+        self._motion_time = max(
+            0.0, float(motion_time if motion_time is not None else local_time or 0.0)
+        )
+        self.motion_channel_combo.setEnabled(self._motion_loaded)
+        self.motion_points_list.setEnabled(self._motion_loaded)
+        self.motion_time_spinbox.setEnabled(self._motion_editable)
+        self.motion_value_spinbox.setEnabled(self._motion_editable)
+        self.motion_upsert_button.setEnabled(self._motion_editable)
+        self.motion_delete_button.setEnabled(False)
+        self.motion_status_label.setText(
+            "曲線の編集には有効なMotion素材が必要です。"
+            if not self._motion_loaded else
+            "時間はMotion素材内の秒数です。選択したキーを編集できます。"
+        )
+        self.motion_time_spinbox.setValue(self._motion_time)
+
         if clip is not None:
             self.start_spinbox.setValue(clip.start)
             self.duration_spinbox.setValue(clip.duration)
@@ -258,6 +330,92 @@ class ClipInspectorWidget(QWidget):
 
         self._on_auto_position_toggled(self.auto_position_checkbox.isChecked())
         del blockers
+        self._refresh_motion_points()
+
+    def _motion_channel_value(self, frame: dict, channel: str) -> float | None:
+        if channel == "mouth_openness":
+            value = frame.get("mouth_openness")
+        elif channel.startswith("vowel:"):
+            value = frame.get("vowels", {}).get(channel.partition(":")[2])
+        else:
+            value = None
+        return None if value is None else float(value)
+
+    def _refresh_motion_points(self, *_args) -> None:
+        self.motion_points_list.clear()
+        channel = self.motion_channel_combo.currentData()
+        if not self._motion_loaded or not isinstance(channel, str):
+            self.motion_status_label.setText("有効なMotionカーブを読み込めません。")
+            self.motion_delete_button.setEnabled(False)
+            return
+        points = [
+            (float(frame["time"]), value)
+            for frame in self._motion_keyframes
+            if (value := self._motion_channel_value(frame, channel)) is not None
+        ]
+        for timestamp, value in points:
+            item = QListWidgetItem(f"{timestamp:.3f} s    {value:.3f}")
+            item.setData(Qt.ItemDataRole.UserRole, (timestamp, value))
+            self.motion_points_list.addItem(item)
+        if points:
+            selected_index = min(
+                range(len(points)),
+                key=lambda index: abs(points[index][0] - self._motion_time),
+            )
+            self.motion_points_list.setCurrentRow(selected_index)
+            self.motion_status_label.setText(
+                f"{len(points)} 個のキー · 選択して時間や値を変更できます。"
+            )
+        else:
+            self.motion_time_spinbox.setValue(self._motion_time)
+            self.motion_value_spinbox.setValue(0.0)
+            self.motion_delete_button.setEnabled(False)
+            self.motion_status_label.setText(
+                "このカーブにキーはありません。時間と値を指定して追加できます。"
+            )
+
+    def _select_motion_point(self, row: int) -> None:
+        item = self.motion_points_list.item(row) if row >= 0 else None
+        data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(data, (tuple, list)) or len(data) != 2:
+            self.motion_delete_button.setEnabled(False)
+            return
+        self.motion_time_spinbox.setValue(float(data[0]))
+        self.motion_value_spinbox.setValue(float(data[1]))
+        self.motion_delete_button.setEnabled(self._motion_editable)
+
+    def _emit_motion_upsert(self) -> None:
+        if self._clip_id is None or not self._motion_editable:
+            return
+        item = self.motion_points_list.currentItem()
+        data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        source_time = float(data[0]) if isinstance(data, (tuple, list)) and len(data) == 2 else None
+        self.edit_requested.emit(self._clip_id, {
+            "motion_keyframe": {
+                "action": "upsert",
+                "channel": self.motion_channel_combo.currentData(),
+                "source_time": source_time,
+                "time": self.motion_time_spinbox.value(),
+                "value": self.motion_value_spinbox.value(),
+            }
+        })
+
+    def _emit_motion_delete(self) -> None:
+        if self._clip_id is None or not self._motion_editable:
+            return
+        item = self.motion_points_list.currentItem()
+        data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(data, (tuple, list)) or len(data) != 2:
+            return
+        self.edit_requested.emit(self._clip_id, {
+            "motion_keyframe": {
+                "action": "delete",
+                "channel": self.motion_channel_combo.currentData(),
+                "source_time": float(data[0]),
+                "time": float(data[0]),
+                "value": float(data[1]),
+            }
+        })
 
     def _on_auto_position_toggled(self, automatic: bool) -> None:
         enabled = self._clip_id is not None and (

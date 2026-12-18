@@ -170,3 +170,68 @@ def test_first_vrm_pose_interpolates_from_neutral_transform(tmp_path):
     state = sample_motion(load_motion_file(path), 0.5)
     assert state["vrm"]["head"]["position"] == pytest.approx((0.5, 0.0, 0.0))
     assert state["vrm"]["head"]["rotation"][2] == pytest.approx(math.sin(math.pi / 8))
+
+
+
+def test_edit_motion_curve_keyframe_moves_a_point_and_preserves_other_channels():
+    frames = [
+        {
+            "time": 0.0,
+            "mouth_openness": 0.2,
+            "vowels": {"A": 0.15, "I": 0.05},
+            "head": {"x": 0.1},
+        },
+        {"time": 0.5, "mouth_openness": 0.8, "vowels": {"A": 0.6}},
+    ]
+
+    edited = character_motion.edit_motion_curve_keyframe(
+        frames,
+        "mouth_openness",
+        0.25,
+        0.9,
+        source_time=0.0,
+    )
+
+    assert [frame["time"] for frame in edited] == [0.0, 0.25, 0.5]
+    assert "mouth_openness" not in edited[0]
+    assert edited[0]["vowels"] == {"A": 0.15, "I": 0.05}
+    assert edited[0]["head"] == {"x": 0.1}
+    assert edited[1]["mouth_openness"] == pytest.approx(0.9)
+    assert frames[0]["mouth_openness"] == pytest.approx(0.2)
+
+
+def test_edit_motion_curve_keyframe_deletes_only_selected_vowel_point():
+    frames = [
+        {
+            "time": 0.0,
+            "mouth_openness": 0.7,
+            "vowels": {"A": 0.5, "O": 0.2},
+        },
+    ]
+
+    edited = character_motion.edit_motion_curve_keyframe(
+        frames, "vowel:A", 0.0, None, delete=True
+    )
+
+    assert edited == [
+        {"time": 0.0, "mouth_openness": 0.7, "vowels": {"O": 0.2}}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("channel", "time_sec", "value"),
+    [
+        ("vowel:X", 0.0, 0.5),
+        ("mouth_openness", -0.1, 0.5),
+        ("mouth_openness", 0.0, 1.1),
+        ("head.x", 0.0, 0.5),
+    ],
+)
+def test_edit_motion_curve_keyframe_rejects_invalid_edit(channel, time_sec, value):
+    with pytest.raises(CharacterMotionError):
+        character_motion.edit_motion_curve_keyframe(
+            [{"time": 0.0, "mouth_openness": 0.2}],
+            channel,
+            time_sec,
+            value,
+        )

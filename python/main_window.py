@@ -56,7 +56,11 @@ from script_timeline_sync import sync_generated_subtitle_clips
 from timeline_model import TimelineError, TimelineModel
 from timeline_audio import TimelineAudioPlayback
 from lipsync import extract_lipsync_frames
-from timeline_lipsync import timeline_lipsync_state
+from timeline_lipsync import (
+    bake_voice_clip_motion_keyframes,
+    timeline_lipsync_state,
+    voice_clips_for_character,
+)
 from timeline_audio_render import (
     render_timeline_audio,
     timeline_audio_clips,
@@ -754,6 +758,12 @@ class MainWindow(QMainWindow):
         caption_action.triggered.connect(self.add_script_lines_to_timeline)
         character_action = timeline_menu.addAction("2Dキャラクタークリップを追加...")
         character_action.triggered.connect(self.add_2d_character_clip)
+        bake_lipsync_action = timeline_menu.addAction(
+            "選択したVoiceからリップシンクMotionを生成"
+        )
+        bake_lipsync_action.triggered.connect(
+            self.bake_selected_voice_lipsync_motion
+        )
         timeline_menu.addSeparator()
         analyze_bpm_action = timeline_menu.addAction("選択音声のBPM・拍位置を解析...")
         analyze_bpm_action.triggered.connect(self.analyze_selected_audio_bpm)
@@ -2691,6 +2701,203 @@ class MainWindow(QMainWindow):
         self._finish_timeline_full_video_export()
         QMessageBox.critical(self, "タイムラインMP4書き出しに失敗しました", message)
         self.statusBar().showMessage("タイムラインMP4書き出しに失敗しました", 8000)
+
+
+    def bake_selected_voice_lipsync_motion(self) -> None:
+        """Bake the selected Voice clip's analyzed mouth curves into a Motion take."""
+        model = self.timeline_panel.model
+        voice_clip = model.get_clip(self.timeline_panel.selected_clip_id or "")
+        if voice_clip is None or voice_clip.kind != "voice":
+            QMessageBox.information(
+                self,
+                "リップシンクMotionの生成",
+                "タイムラインでVoiceクリップを1つ選択してください。",
+            )
+            return
+
+        cached = self._timeline_lipsync_cache.get(voice_clip.id)
+        if cached is None or not cached[1]:
+            self._queue_timeline_lipsync_analysis()
+            QMessageBox.information(
+                self,
+                "リップシンクMotionの生成",
+                "音声解析を開始しました。解析完了後、Voiceクリップを選択したまま"
+                "もう一度実行してください。",
+            )
+            return
+
+        overlapping_characters = []
+        for character in model.clips:
+            if (
+                character.kind != "character"
+                or not character.enabled
+                or character.start >= voice_clip.end
+                or character.end <= voice_clip.start
+            ):
+                continue
+            track = model.get_track(character.track_id)
+            if (
+                track is None
+                or track.kind not in {"overlay", "other"}
+                or track.muted
+                or not track.visible
+            ):
+                continue
+            if voice_clip in voice_clips_for_character(
+                model, character, [voice_clip]
+            ):
+                overlapping_characters.append(character)
+
+        if not overlapping_characters:
+            QMessageBox.information(
+                self,
+                "リップシンクMotionの生成",
+                "選択したVoiceクリップに対応するキャラクタークリップが"
+                "同じ時間帯にありません。キャラクターとVoiceのトラック対応を確認してください。",
+            )
+            return
+
+        character_clip = overlapping_characters[0]
+        if len(overlapping_characters) > 1:
+            labels = [
+                f"{model.get_track(item.track_id).name} / {item.name}"
+                for item in overlapping_characters
+            ]
+            choice, accepted = QInputDialog.getItem(
+                self,
+                "対象キャラクター",
+                "リップシンクMotionを書き込むキャラクターを選択してください。",
+                labels,
+                0,
+                False,
+            )
+            if not accepted:
+                return
+            character_clip = overlapping_characters[labels.index(choice)]
+
+        character_tracks = [
+            track
+            for track in model.tracks
+            if track.kind in {"overlay", "other"}
+            and any(
+                clip.kind == "character" and clip.track_id == track.id
+                for clip in model.clips
+            )
+        ]
+        character_track_index = next(
+            (
+                index for index, track in enumerate(character_tracks)
+                if track.id == character_clip.track_id
+            ),
+            0,
+        )
+        motion_tracks = [
+            track for track in model.tracks if track.kind == "motion"
+        ]
+        if not motion_tracks:
+            motion_tracks = [model.add_track("Motion 1", "motion")]
+        if len(character_tracks) > 1 and len(motion_tracks) > 1:
+            if character_track_index >= len(motion_tracks):
+                QMessageBox.warning(
+                    self,
+                    "Motionトラックが不足しています",
+                    "複数キャラクターを個別に動かすには、キャラクターの順番に"
+                    "対応するMotionトラックを追加してください。",
+                )
+                return
+            motion_track = motion_tracks[character_track_index]
+        else:
+            motion_track = next(
+                (track for track in motion_tracks if not track.locked),
+                motion_tracks[0],
+            )
+
+        if motion_track.locked:
+            QMessageBox.warning(
+                self,
+                "Motionトラックがロックされています",
+                f"「{motion_track.name}」のロックを解除してから実行してください。",
+            )
+            return
+
+        conflicting_motion = any(
+            clip.kind == "motion"
+            and clip.track_id == motion_track.id
+            and clip.enabled
+            and clip.start < voice_clip.end
+            and clip.end > voice_clip.start
+            for clip in model.clips
+        )
+        if conflicting_motion and not motion_track.muted and motion_track.visible:
+            QMessageBox.information(
+                self,
+                "Motionトラックが使用中です",
+                "対象Motionトラックに重なるモーションクリップがあります。"
+                "別の時間帯に移動するか、既存モーションと統合してから生成してください。",
+            )
+            return
+
+        if self._project.file_path is None and not self.save_project_as():
+            return
+
+        temporary_path: Path | None = None
+        try:
+            keyframes = bake_voice_clip_motion_keyframes(
+                model,
+                voice_clip,
+                cached[1],
+                fps=float(model.frame_rate),
+            )
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            with tempfile.NamedTemporaryFile(
+                prefix=f"LipSync_{stamp}_",
+                suffix=".motion.json",
+                delete=False,
+            ) as stream:
+                temporary_path = Path(stream.name)
+            save_motion_file(temporary_path, keyframes)
+            asset = self._project.add_asset(
+                temporary_path,
+                "motion",
+                copy_into_project=True,
+            )
+            motion_clip = model.add_clip(
+                motion_track.id,
+                "motion",
+                f"Lip Sync - {voice_clip.name}",
+                voice_clip.duration,
+                start=voice_clip.start,
+                asset_id=asset.id,
+            )
+            self.timeline_panel.refresh()
+            self._refresh_project_browser()
+            self._mark_project_dirty()
+            if not self.save_project():
+                self.statusBar().showMessage(
+                    "リップシンクMotionは追加されましたが、プロジェクトファイルは未保存です。",
+                    8000,
+                )
+                return
+            self.statusBar().showMessage(
+                f"リップシンクMotionを生成しました: {motion_clip.name} "
+                f"({len(keyframes):,} キーフレーム)",
+                7000,
+            )
+        except (
+            OSError,
+            ProjectError,
+            CharacterMotionError,
+            TimelineError,
+            ValueError,
+        ) as exc:
+            QMessageBox.warning(
+                self,
+                "リップシンクMotionを生成できません",
+                str(exc),
+            )
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def _record_motion_head(self, x: float, y: float, tilt_deg: float) -> None:
         if self._motion_capture_recorder.is_recording:

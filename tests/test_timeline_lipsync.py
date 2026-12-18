@@ -219,7 +219,6 @@ def test_bake_voice_clip_motion_keyframes_preserves_source_offset_and_fades():
 
 def test_bake_voice_clip_motion_keyframes_rejects_non_voice_and_empty_analysis():
     model, voice, frames = _model_with_character_and_voice()
-    video_track = next(track for track in model.tracks if track.kind == "overlay")
     character = next(clip for clip in model.clips if clip.kind == "character")
 
     with pytest.raises(ValueError, match="Voice"):

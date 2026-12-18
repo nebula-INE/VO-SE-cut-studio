@@ -176,14 +176,11 @@ def _motion_entries_for_character(
             for clip in model.clips
         )
     ]
+    # Every Motion track reserves its index, even before its first clip is
+    # added. Otherwise adding an actor-2 take first would silently bind it to
+    # actor 1 because empty earlier tracks disappeared from the pairing list.
     motion_tracks = [
-        track
-        for track in model.tracks
-        if track.kind == "motion"
-        and any(
-            clip.kind == "motion" and clip.track_id == track.id
-            for clip in model.clips
-        )
+        track for track in model.tracks if track.kind == "motion"
     ]
 
     # Preserve the original one-motion-track workflow: the same motion is

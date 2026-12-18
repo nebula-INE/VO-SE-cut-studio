@@ -411,7 +411,6 @@ def save_motion_file(path: str | Path, keyframes: list[dict[str, Any]]) -> Path:
     return destination
 
 
-
 def edit_motion_curve_keyframe(
     keyframes: list[dict[str, Any]],
     channel: str,

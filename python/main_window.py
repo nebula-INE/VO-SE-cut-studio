@@ -2791,12 +2791,24 @@ class MainWindow(QMainWindow):
             ),
             0,
         )
+        voice_tracks = [
+            track
+            for track in model.tracks
+            if track.kind == "audio"
+            and any(
+                clip.kind == "voice" and clip.track_id == track.id
+                for clip in model.clips
+            )
+        ]
         motion_tracks = [
             track for track in model.tracks if track.kind == "motion"
         ]
         if not motion_tracks:
             motion_tracks = [model.add_track("Motion 1", "motion")]
-        if len(character_tracks) > 1 and len(motion_tracks) > 1:
+        # Separate Voice tracks mean each actor has an independent speech
+        # source. Give each of those actors a matching Motion slot even when
+        # the project currently has only one shared Motion track.
+        if len(character_tracks) > 1 and len(voice_tracks) > 1:
             while len(motion_tracks) <= character_track_index:
                 next_index = len(motion_tracks) + 1
                 motion_tracks.append(

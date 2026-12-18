@@ -96,18 +96,20 @@ class ClipInspectorWidget(QWidget):
         self.apply_audio_button = QPushButton("音声設定を適用")
         audio_form.addRow(self.apply_audio_button)
 
-        self.character_group = QGroupBox("キャラクター配置")
+        self.character_group = QGroupBox("映像・キャラクター変形")
         character_form = QFormLayout(self.character_group)
         self.auto_position_checkbox = QCheckBox("自動配置")
         self.position_x_spinbox = _spinbox(0.0, 100.0, decimals=1, suffix="%")
         self.position_y_spinbox = _spinbox(0.0, 100.0, decimals=1, suffix="%")
         self.scale_spinbox = _spinbox(10.0, 250.0, decimals=0, step=5.0, suffix="%")
         self.rotation_spinbox = _spinbox(-180.0, 180.0, decimals=1, suffix="°")
+        self.opacity_spinbox = _spinbox(0.0, 100.0, decimals=0, step=5.0, suffix="%")
         character_form.addRow(self.auto_position_checkbox)
         character_form.addRow("X", self.position_x_spinbox)
         character_form.addRow("Y", self.position_y_spinbox)
         character_form.addRow("サイズ", self.scale_spinbox)
         character_form.addRow("回転", self.rotation_spinbox)
+        character_form.addRow("不透明度", self.opacity_spinbox)
         self.apply_character_button = QPushButton("配置設定を適用")
         character_form.addRow(self.apply_character_button)
 
@@ -139,6 +141,7 @@ class ClipInspectorWidget(QWidget):
         asset_path: str | Path | None,
         *,
         selection_count: int = 1,
+        local_time: float | None = None,
     ) -> None:
         """Update the displayed clip context; multiple selections stay read-only."""
         blockers = [
@@ -155,6 +158,7 @@ class ClipInspectorWidget(QWidget):
                 self.position_y_spinbox,
                 self.scale_spinbox,
                 self.rotation_spinbox,
+                self.opacity_spinbox,
             )
         ]
 
@@ -189,7 +193,7 @@ class ClipInspectorWidget(QWidget):
         ):
             control.setEnabled(editable)
         self.audio_group.setVisible(bool(clip and clip.kind in {"audio", "voice"}))
-        self.character_group.setVisible(bool(clip and clip.kind == "character"))
+        self.character_group.setVisible(bool(clip and clip.kind in {"video", "image", "character"}))
         for control in (
             self.volume_spinbox,
             self.fade_in_spinbox,
@@ -203,9 +207,10 @@ class ClipInspectorWidget(QWidget):
             self.position_y_spinbox,
             self.scale_spinbox,
             self.rotation_spinbox,
+            self.opacity_spinbox,
             self.apply_character_button,
         ):
-            control.setEnabled(editable and bool(clip and clip.kind == "character"))
+            control.setEnabled(editable and bool(clip and clip.kind in {"video", "image", "character"}))
 
         if clip is not None:
             self.start_spinbox.setValue(clip.start)
@@ -216,22 +221,49 @@ class ClipInspectorWidget(QWidget):
             self.fade_out_spinbox.setMaximum(clip.duration)
             self.fade_in_spinbox.setValue(clip.fade_in)
             self.fade_out_spinbox.setValue(clip.fade_out)
-            automatic = clip.position_x is None or clip.position_y is None
+            keyframed_properties = {
+                item.get("property", "volume") for item in clip.keyframes
+            }
+            keyed_position = bool(
+                {"position_x", "position_y"} & keyframed_properties
+            )
+            automatic = (
+                clip.position_x is None or clip.position_y is None
+            ) and not keyed_position
+            sample_time = min(max(0.0, float(local_time or 0.0)), clip.duration)
+            position_x = (
+                clip.keyframed_value("position_x", sample_time)
+                if local_time is not None else
+                0.5 if clip.position_x is None else clip.position_x
+            )
+            position_y = (
+                clip.keyframed_value("position_y", sample_time)
+                if local_time is not None else
+                0.5 if clip.position_y is None else clip.position_y
+            )
             self.auto_position_checkbox.setChecked(automatic)
-            self.position_x_spinbox.setValue(
-                50.0 if automatic else clip.position_x * 100.0
+            self.auto_position_checkbox.setEnabled(editable and not keyed_position)
+            self.position_x_spinbox.setValue(position_x * 100.0)
+            self.position_y_spinbox.setValue(position_y * 100.0)
+            self.scale_spinbox.setValue(
+                (clip.keyframed_value("scale", sample_time) if local_time is not None else clip.scale) * 100.0
             )
-            self.position_y_spinbox.setValue(
-                50.0 if automatic else clip.position_y * 100.0
+            self.rotation_spinbox.setValue(
+                clip.keyframed_value("rotation_deg", sample_time)
+                if local_time is not None else clip.rotation_deg
             )
-            self.scale_spinbox.setValue(clip.scale * 100.0)
-            self.rotation_spinbox.setValue(clip.rotation_deg)
+            self.opacity_spinbox.setValue(
+                (clip.keyframed_value("opacity", sample_time) if local_time is not None else clip.opacity) * 100.0
+            )
 
         self._on_auto_position_toggled(self.auto_position_checkbox.isChecked())
         del blockers
 
     def _on_auto_position_toggled(self, automatic: bool) -> None:
-        enabled = self._clip_id is not None and self.auto_position_checkbox.isEnabled()
+        enabled = self._clip_id is not None and (
+            self.auto_position_checkbox.isEnabled()
+            or self.position_x_spinbox.isEnabled()
+        )
         self.position_x_spinbox.setEnabled(enabled and not automatic)
         self.position_y_spinbox.setEnabled(enabled and not automatic)
 
@@ -267,5 +299,6 @@ class ClipInspectorWidget(QWidget):
                 "position_y": None if automatic else self.position_y_spinbox.value() / 100.0,
                 "scale": self.scale_spinbox.value() / 100.0,
                 "rotation_deg": self.rotation_spinbox.value(),
+                "opacity": self.opacity_spinbox.value() / 100.0,
             }
         })

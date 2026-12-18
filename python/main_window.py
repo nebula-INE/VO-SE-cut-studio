@@ -551,6 +551,7 @@ class MainWindow(QMainWindow):
         self._timeline_playback_transition = False
         self._timeline_playback_generation = 0
         self._pending_timeline_clip_id: str | None = None
+        self._preview_transform_edited = False
         self.timeline_panel.changed.connect(self._on_timeline_edited)
         self.timeline_panel.playhead_changed.connect(self._on_timeline_playhead_changed)
         self.timeline_panel.playback_toggle_requested.connect(self.toggle_timeline_playback)
@@ -558,6 +559,7 @@ class MainWindow(QMainWindow):
         self.timeline_panel.canvas.selection_changed.connect(self._on_timeline_selection_changed)
         self.timeline_panel.canvas.selection_changed.connect(self._update_clip_inspector)
         self.preview_panel.current_time_changed.connect(self._on_video_time_changed)
+        self.preview_panel.visual_transform_changed.connect(self._on_preview_visual_transform_changed)
         self.preview_panel.playback_state_changed.connect(self._on_preview_playback_state_changed)
         self.preview_panel.playback_finished.connect(self._on_preview_playback_finished)
         self.timeline_panel.add_clip_requested.connect(self.add_timeline_clip_from_assets)
@@ -890,8 +892,140 @@ class MainWindow(QMainWindow):
             except (OSError, ProjectError, ValueError) as exc:
                 asset_path = f"{asset.path} ({exc})"
         self.clip_inspector.set_selection(
-            clip, track, asset, asset_path, selection_count=1
+            clip,
+            track,
+            asset,
+            asset_path,
+            selection_count=1,
+            local_time=min(
+                max(0.0, self.timeline_panel.playhead_seconds - clip.start),
+                clip.duration,
+            ),
         )
+
+    def _sync_preview_transform_selection(
+        self, clip_id: str | None = None, *, seconds: float | None = None
+    ) -> None:
+        """Keep preview handles and animated values aligned with the selection."""
+        selected_ids = self.timeline_panel.canvas.selected_clip_ids
+        if clip_id is None:
+            if len(selected_ids) != 1:
+                self.preview_panel.set_transform_selection(None)
+                return
+            clip_id = next(iter(selected_ids))
+        clip = self.timeline_panel.model.get_clip(clip_id)
+        if clip is None or clip.kind not in {"video", "image"} or clip.asset_id is None:
+            self.preview_panel.set_transform_selection(None)
+            return
+        track = self.timeline_panel.model.get_track(clip.track_id)
+        asset = self._project.get_asset(clip.asset_id)
+        if track is None or asset is None:
+            self.preview_panel.set_transform_selection(None)
+            return
+        image_path = None
+        try:
+            resolved_path = self._project.resolve_asset(asset)
+            if not resolved_path.is_file():
+                self.preview_panel.set_transform_selection(None)
+                return
+            if clip.kind == "image":
+                image_path = str(resolved_path)
+        except (OSError, ProjectError, ValueError):
+            self.preview_panel.set_transform_selection(None)
+            return
+
+        timeline_time = (
+            self.timeline_panel.playhead_seconds if seconds is None else float(seconds)
+        )
+        if not clip.start - 1e-9 <= timeline_time <= clip.end + 1e-9:
+            self.preview_panel.set_transform_selection(None)
+            return
+        if clip.kind == "video" and self._active_timeline_video_clip_id not in (None, clip.id):
+            self.preview_panel.set_transform_selection(None)
+            return
+        local_time = min(max(0.0, timeline_time - clip.start), clip.duration)
+        keyframed_properties = {
+            item.get("property", "volume") for item in clip.keyframes
+        }
+        state = {
+            "clip_id": clip.id,
+            "kind": clip.kind,
+            "position_x": clip.keyframed_value("position_x", local_time),
+            "position_y": clip.keyframed_value("position_y", local_time),
+            "scale": clip.keyframed_value("scale", local_time),
+            "rotation_deg": clip.keyframed_value("rotation_deg", local_time),
+            "opacity": clip.keyframed_value("opacity", local_time),
+            "keyframed_properties": sorted(keyframed_properties),
+            "editable": bool(
+                not track.locked
+                and not self.preview_panel.is_playing
+                and not self._timeline_playback_requested
+            ),
+        }
+        self.preview_panel.set_transform_selection(state, image_path=image_path)
+
+    def _on_preview_visual_transform_changed(
+        self, changes: dict, finished: bool
+    ) -> None:
+        """Apply live preview manipulation; commit one undo step at drag end."""
+        selected_ids = self.timeline_panel.canvas.selected_clip_ids
+        if len(selected_ids) != 1:
+            if finished:
+                self._preview_transform_edited = False
+            return
+        clip = self.timeline_panel.model.get_clip(next(iter(selected_ids)))
+        if clip is None or clip.kind not in {"video", "image"}:
+            return
+        track = self.timeline_panel.model.get_track(clip.track_id)
+        if track is None or track.locked:
+            self.statusBar().showMessage("ロック中のトラックはプレビューから編集できません", 4000)
+            return
+
+        if changes:
+            local_time = min(
+                max(0.0, self.timeline_panel.playhead_seconds - clip.start),
+                clip.duration,
+            )
+            keyframed_properties = {
+                item.get("property", "volume") for item in clip.keyframes
+            }
+            try:
+                for property_name, value in changes.items():
+                    numeric_value = float(value)
+                    if property_name in keyframed_properties:
+                        self.timeline_panel.model.set_keyframe(
+                            clip.id,
+                            local_time,
+                            numeric_value,
+                            property_name=property_name,
+                        )
+                    elif property_name in {
+                        "position_x", "position_y", "scale", "rotation_deg"
+                    }:
+                        base_values = {
+                            "position_x": 0.5 if clip.position_x is None else clip.position_x,
+                            "position_y": 0.5 if clip.position_y is None else clip.position_y,
+                            "scale": clip.scale,
+                            "rotation_deg": clip.rotation_deg,
+                        }
+                        base_values[property_name] = numeric_value
+                        self.timeline_panel.model.set_visual_transform(
+                            clip.id, **base_values
+                        )
+                self._preview_transform_edited = True
+                self.timeline_panel.canvas.update()
+                self._update_clip_inspector(clip.id)
+            except (TypeError, ValueError, TimelineError) as exc:
+                self.statusBar().showMessage(f"プレビュー変形を適用できません: {exc}", 6000)
+                self._sync_preview_transform_selection(clip.id)
+                return
+
+        if finished:
+            if self._preview_transform_edited:
+                self.timeline_panel.commit_external_edit()
+            self._preview_transform_edited = False
+            self._update_clip_inspector(clip.id)
+            self._sync_preview_transform_selection(clip.id)
 
     def _apply_clip_inspector_edit(self, clip_id: str, changes: dict) -> None:
         """Apply inspector edits through the timeline model and its undo history."""
@@ -931,12 +1065,48 @@ class MainWindow(QMainWindow):
 
             character = changes.get("character")
             if isinstance(character, dict):
-                self.timeline_panel.model.set_character_transform(
+                local_time = min(
+                    max(0.0, self.timeline_panel.playhead_seconds - clip.start),
+                    clip.duration,
+                )
+                animated = {
+                    item.get("property", "volume") for item in clip.keyframes
+                }
+                values = {
+                    "position_x": character.get("position_x"),
+                    "position_y": character.get("position_y"),
+                    "scale": float(character["scale"]),
+                    "rotation_deg": float(character["rotation_deg"]),
+                    "opacity": float(character.get("opacity", clip.opacity)),
+                }
+                for property_name, value in values.items():
+                    if property_name not in animated or value is None:
+                        continue
+                    current_value = clip.keyframed_value(property_name, local_time)
+                    if not math.isclose(
+                        float(value), current_value, rel_tol=0.0, abs_tol=1e-4
+                    ):
+                        self.timeline_panel.model.set_keyframe(
+                            clip_id, local_time, float(value),
+                            property_name=property_name,
+                        )
+                position_animated = bool(
+                    {"position_x", "position_y"} & animated
+                )
+                self.timeline_panel.model.set_visual_transform(
                     clip_id,
-                    position_x=character.get("position_x"),
-                    position_y=character.get("position_y"),
-                    scale=float(character["scale"]),
-                    rotation_deg=float(character["rotation_deg"]),
+                    position_x=(
+                        0.5 if clip.position_x is None else clip.position_x
+                    ) if position_animated else values["position_x"],
+                    position_y=(
+                        0.5 if clip.position_y is None else clip.position_y
+                    ) if position_animated else values["position_y"],
+                    scale=clip.scale if "scale" in animated else values["scale"],
+                    rotation_deg=(
+                        clip.rotation_deg if "rotation_deg" in animated
+                        else values["rotation_deg"]
+                    ),
+                    opacity=clip.opacity if "opacity" in animated else values["opacity"],
                 )
         except (KeyError, TypeError, ValueError, TimelineError) as exc:
             self.statusBar().showMessage(f"クリップ設定を適用できません: {exc}", 7000)
@@ -945,6 +1115,7 @@ class MainWindow(QMainWindow):
 
         self.timeline_panel.commit_external_edit()
         self._update_clip_inspector(clip_id)
+        self._sync_preview_transform_selection(clip_id)
 
     def _refresh_window_title(self) -> None:
         name = self._project.name or "Untitled"
@@ -1808,6 +1979,7 @@ class MainWindow(QMainWindow):
         if clip is not None and clip.kind == "video":
             timeline_seconds = clip.timeline_time_at(source_seconds)
             self.timeline_panel.set_playhead(timeline_seconds)
+            self._sync_preview_transform_selection(seconds=timeline_seconds)
             self._update_timeline_lipsync(timeline_seconds)
             self._update_vrm_timeline_pose(timeline_seconds)
             if self._timeline_playback_requested and self.preview_panel.is_playing:
@@ -1823,15 +1995,18 @@ class MainWindow(QMainWindow):
                 self._advance_timeline_video_clip(clip)
         else:
             self.timeline_panel.set_playhead(source_seconds)
+            self._sync_preview_transform_selection(seconds=source_seconds)
             self._update_timeline_lipsync(source_seconds)
             self._update_vrm_timeline_pose(source_seconds)
 
     def _on_preview_playback_state_changed(self, playing: bool) -> None:
         """Track user transport changes and start/stop the timeline audio clock."""
         if self._timeline_playback_transition:
+            self._sync_preview_transform_selection()
             return
         self._timeline_playback_requested = bool(playing)
         self.timeline_panel.set_playback_state(bool(playing))
+        self._sync_preview_transform_selection()
         if not playing:
             self._timeline_playback_generation += 1
             self._pending_timeline_clip_id = None
@@ -1982,6 +2157,7 @@ class MainWindow(QMainWindow):
             self._pending_timeline_clip_id = None
         self._update_timeline_lipsync(seconds)
         self._update_vrm_timeline_pose(seconds)
+        self._sync_preview_transform_selection(seconds=seconds)
         if self.timeline_audio.is_playing:
             self.timeline_audio.sync_to_timeline(seconds)
         clip = self._video_clip_at(seconds)
@@ -1989,7 +2165,7 @@ class MainWindow(QMainWindow):
             self._active_timeline_video_clip_id = None
             if self._project.settings.pop("active_timeline_video_clip_id", None) is not None:
                 self._mark_project_dirty()
-            self.preview_panel.seek_to(seconds)
+            self.preview_panel.clear_frame()
             return
 
         asset = self._project.get_asset(clip.asset_id)
@@ -2022,9 +2198,11 @@ class MainWindow(QMainWindow):
             self._timeline_playback_generation += 1
             self._pending_timeline_clip_id = None
         if not clip_id:
+            self.preview_panel.set_transform_selection(None)
             return
         clip = self.timeline_panel.model.get_clip(clip_id)
         if clip is None or clip.asset_id is None:
+            self.preview_panel.set_transform_selection(None)
             return
         if clip.kind == "character" and _VRM_VIEWER_AVAILABLE:
             character_asset = self._project.get_asset(clip.asset_id)
@@ -2048,7 +2226,14 @@ class MainWindow(QMainWindow):
             except (OSError, ProjectError) as exc:
                 QMessageBox.warning(self, "VRMモデルを開けません", str(exc))
             return
+        if clip.kind == "image":
+            self.preview_panel.pause_playback()
+            self.timeline_panel.set_playhead(clip.start)
+            self._on_timeline_playhead_changed(clip.start)
+            self._sync_preview_transform_selection(clip.id)
+            return
         if clip.kind != "video":
+            self.preview_panel.set_transform_selection(None)
             return
         asset = self._project.get_asset(clip.asset_id)
         if asset is None:
@@ -2072,6 +2257,7 @@ class MainWindow(QMainWindow):
                 self._mark_project_dirty()
             self.timeline_panel.set_playhead(clip.start)
             self.preview_panel.seek_to(clip.source_in)
+            self._sync_preview_transform_selection(clip.id)
             if self._timeline_playback_requested:
                 if self.timeline_audio.is_playing:
                     self.timeline_audio.sync_to_timeline(clip.start)
@@ -2084,6 +2270,10 @@ class MainWindow(QMainWindow):
         self._mark_project_dirty()
         self.timeline_audio.prune_removed_clips()
         self._queue_timeline_lipsync_analysis()
+        selected_ids = self.timeline_panel.canvas.selected_clip_ids
+        selected_id = next(iter(selected_ids)) if len(selected_ids) == 1 else ""
+        self._update_clip_inspector(selected_id)
+        self._sync_preview_transform_selection(selected_id or None)
         clip = self.timeline_panel.model.get_clip(self._active_timeline_video_clip_id or "")
         if clip is None:
             self._active_timeline_video_clip_id = None

@@ -73,6 +73,29 @@ def test_inspector_emits_timing_edit_payload(qapp):
     inspector.deleteLater()
 
 
+def test_inspector_displays_keyframed_transform_values_at_playhead(qapp):
+    clip, track = _clip("video")
+    clip.position_x = 0.2
+    clip.position_y = 0.3
+    clip.keyframes = [
+        {"property": "position_x", "time": 0.0, "value": 0.2, "interpolation": "linear"},
+        {"property": "position_x", "time": 2.0, "value": 0.8, "interpolation": "linear"},
+        {"property": "scale", "time": 0.0, "value": 1.0, "interpolation": "linear"},
+        {"property": "scale", "time": 2.0, "value": 2.0, "interpolation": "linear"},
+    ]
+    inspector = ClipInspectorWidget()
+    inspector.set_selection(clip, track, None, None, local_time=1.0)
+
+    assert inspector.position_x_spinbox.value() == pytest.approx(50.0)
+    assert inspector.scale_spinbox.value() == pytest.approx(150.0)
+    assert not inspector.auto_position_checkbox.isChecked()
+    assert not inspector.auto_position_checkbox.isEnabled()
+    assert inspector.position_x_spinbox.isEnabled()
+
+    inspector.close()
+    inspector.deleteLater()
+
+
 def test_inspector_disables_editing_for_locked_or_multi_selection(qapp):
     clip, track = _clip("character")
     inspector = ClipInspectorWidget()
@@ -93,6 +116,19 @@ def test_inspector_disables_editing_for_locked_or_multi_selection(qapp):
     inspector.deleteLater()
 
 
+def test_inspector_shows_transform_controls_for_video_and_image(qapp):
+    for kind in ("video", "image"):
+        clip, track = _clip(kind)
+        inspector = ClipInspectorWidget()
+        inspector.set_selection(clip, track, None, None)
+
+        assert not inspector.character_group.isHidden()
+        assert inspector.apply_character_button.isEnabled()
+
+        inspector.close()
+        inspector.deleteLater()
+
+
 def test_inspector_emits_character_transform_payload(qapp):
     clip, track = _clip("character")
     inspector = ClipInspectorWidget()
@@ -105,6 +141,7 @@ def test_inspector_emits_character_transform_payload(qapp):
     inspector.position_y_spinbox.setValue(70.0)
     inspector.scale_spinbox.setValue(135.0)
     inspector.rotation_spinbox.setValue(-22.5)
+    inspector.opacity_spinbox.setValue(65.0)
     inspector.apply_character_button.click()
 
     assert edits[0][0] == "clip-1"
@@ -113,6 +150,7 @@ def test_inspector_emits_character_transform_payload(qapp):
         "position_y": 0.7,
         "scale": 1.35,
         "rotation_deg": -22.5,
+        "opacity": 0.65,
     }
 
     inspector.close()

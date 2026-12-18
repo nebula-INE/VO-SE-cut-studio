@@ -13,12 +13,13 @@ PreviewPanel は他のウィンドウに埋め込んで使う再利用可能なQ
 
 from __future__ import annotations
 
+import math
 import sys
 import time
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer, QRectF, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -30,7 +31,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import aural_engine
+try:
+    import aural_engine
+except ImportError:  # Preview overlays and editing remain usable without the native decoder.
+    aural_engine = None
 from axral_theme import apply_axral_theme
 
 try:
@@ -48,12 +52,15 @@ class VideoPreviewWidget(QLabel):
     タイミング確認用のプレビュー。
     """
 
+    visual_transform_changed = Signal(dict, bool)
+
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("videoPreviewSurface")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumSize(320, 240)
+        self.setMouseTracking(True)
         self.setText("動画が読み込まれていません")
 
         self._last_frame: np.ndarray | None = None
@@ -78,6 +85,14 @@ class VideoPreviewWidget(QLabel):
         self._bones: dict[str, tuple[float, float, float, float]] = {}
         self._character_visible: bool = True  # 3Dモードでは2Dキャラを隠す
         self._blank_frame: np.ndarray | None = None  # 動画未読込時の下地
+        self._visual_transform: dict | None = None
+        self._visual_image = QImage()
+        self._visual_image_path: str | None = None
+        self._drag_mode: str | None = None
+        self._drag_start = QPointF()
+        self._drag_start_state: dict = {}
+        self._drag_start_distance = 1.0
+        self._drag_start_angle = 0.0
 
     def show_frame(self, frame: np.ndarray) -> None:
         # frame: (H, W, 3) uint8, RGB順。
@@ -85,6 +100,55 @@ class VideoPreviewWidget(QLabel):
         # なければならない(VideoDecoder側は常にtightly packedで返すため
         # 通常は問題ないが、念のため保証しておく)。
         self._last_frame = np.ascontiguousarray(frame)
+        self._redraw()
+
+    def clear_frame(self) -> None:
+        """Clear the previous video frame while retaining an active image overlay."""
+        self._last_frame = None
+        self._redraw()
+
+    def set_visual_transform(
+        self, state: dict | None, image_path: str | None = None
+    ) -> None:
+        """Show a selected video/image clip with editable transform handles."""
+        self._drag_mode = None
+        if not isinstance(state, dict) or state.get("kind") not in {"video", "image"}:
+            self._visual_transform = None
+            self._visual_image = QImage()
+            self._visual_image_path = None
+            self._redraw()
+            return
+        normalized = dict(state)
+        try:
+            values = {
+                "position_x": float(normalized.get("position_x", 0.5)),
+                "position_y": float(normalized.get("position_y", 0.5)),
+                "scale": float(normalized.get("scale", 1.0)),
+                "rotation_deg": float(normalized.get("rotation_deg", 0.0)),
+                "opacity": float(normalized.get("opacity", 1.0)),
+            }
+        except (TypeError, ValueError, OverflowError):
+            self._visual_transform = None
+            self._visual_image = QImage()
+            self._visual_image_path = None
+            self._redraw()
+            return
+        if not all(math.isfinite(value) for value in values.values()):
+            self._visual_transform = None
+            self._visual_image = QImage()
+            self._visual_image_path = None
+            self._redraw()
+            return
+        normalized.update(values)
+        normalized["scale"] = min(2.5, max(0.1, normalized["scale"]))
+        normalized["position_x"] = min(1.0, max(0.0, normalized["position_x"]))
+        normalized["position_y"] = min(1.0, max(0.0, normalized["position_y"]))
+        normalized["rotation_deg"] = min(180.0, max(-180.0, normalized["rotation_deg"]))
+        normalized["opacity"] = min(1.0, max(0.0, normalized["opacity"]))
+        self._visual_transform = normalized
+        if image_path != self._visual_image_path:
+            self._visual_image = QImage(image_path) if image_path else QImage()
+            self._visual_image_path = image_path
         self._redraw()
 
     def set_telop(self, text: str) -> None:
@@ -185,7 +249,14 @@ class VideoPreviewWidget(QLabel):
         """
         if self._last_frame is not None:
             return self._last_frame
-        if self._character_enabled and self._character_visible and _CHARACTER_RENDERER_AVAILABLE:
+        if (
+            self._visual_transform is not None
+            and self._visual_transform.get("kind") == "image"
+            and not self._visual_image.isNull()
+        ) or (
+            self._character_enabled and self._character_visible
+            and _CHARACTER_RENDERER_AVAILABLE
+        ):
             if self._blank_frame is None:
                 self._blank_frame = np.full((720, 1280, 3), 32, dtype=np.uint8)
             return self._blank_frame
@@ -194,6 +265,8 @@ class VideoPreviewWidget(QLabel):
     def _redraw(self) -> None:
         base_frame = self._base_frame()
         if base_frame is None:
+            self.setPixmap(QPixmap())
+            self.setText("動画が読み込まれていません")
             return
 
         height, width, _ = base_frame.shape
@@ -207,12 +280,21 @@ class VideoPreviewWidget(QLabel):
             QImage.Format.Format_RGB888,
         )
         pixmap = QPixmap.fromImage(image)
+        if self._visual_transform is not None:
+            if self._visual_transform.get("kind") == "video":
+                source = pixmap.copy()
+                pixmap.fill(QColor("#101318"))
+                self._draw_visual_source(pixmap, source)
+            elif self._visual_transform.get("kind") == "image" and not self._visual_image.isNull():
+                self._draw_visual_source(pixmap, QPixmap.fromImage(self._visual_image))
 
         if self._character_enabled and self._character_visible and _CHARACTER_RENDERER_AVAILABLE:
             self._draw_character(pixmap)
 
         if self._telop_text:
             self._draw_telop(pixmap)
+        if self._visual_transform is not None and self._visual_transform.get("editable", False):
+            self._draw_transform_handles(pixmap)
 
         # ウィジェットサイズに合わせてアスペクト比を保ったまま縮小表示
         scaled = pixmap.scaled(
@@ -221,6 +303,252 @@ class VideoPreviewWidget(QLabel):
             Qt.TransformationMode.SmoothTransformation,
         )
         self.setPixmap(scaled)
+
+    def _transform_source_size(self) -> tuple[int, int] | None:
+        if self._visual_transform is None:
+            return None
+        if self._visual_transform.get("kind") == "image":
+            if self._visual_image.isNull():
+                return None
+            return self._visual_image.width(), self._visual_image.height()
+        if self._last_frame is None:
+            return None
+        return int(self._last_frame.shape[1]), int(self._last_frame.shape[0])
+
+    def _transform_geometry(self, width: int, height: int) -> dict | None:
+        source_size = self._transform_source_size()
+        if source_size is None or width <= 0 or height <= 0:
+            return None
+        source_width, source_height = source_size
+        fit = min(width / source_width, height / source_height)
+        transform = self._visual_transform or {}
+        scale = float(transform.get("scale", 1.0))
+        draw_width = max(1.0, source_width * fit * scale)
+        draw_height = max(1.0, source_height * fit * scale)
+        left = (width - draw_width) * float(transform.get("position_x", 0.5))
+        top = (height - draw_height) * float(transform.get("position_y", 0.5))
+        return {
+            "width": draw_width,
+            "height": draw_height,
+            "center_x": left + draw_width / 2.0,
+            "center_y": top + draw_height / 2.0,
+            "rotation": float(transform.get("rotation_deg", 0.0)),
+        }
+
+    def _draw_visual_source(self, canvas: QPixmap, source: QPixmap) -> None:
+        geometry = self._transform_geometry(canvas.width(), canvas.height())
+        if geometry is None or source.isNull():
+            return
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setOpacity(float((self._visual_transform or {}).get("opacity", 1.0)))
+        painter.translate(geometry["center_x"], geometry["center_y"])
+        painter.rotate(geometry["rotation"])
+        target = QRectF(
+            -geometry["width"] / 2.0,
+            -geometry["height"] / 2.0,
+            geometry["width"],
+            geometry["height"],
+        )
+        painter.drawPixmap(target, source, QRectF(source.rect()))
+        painter.end()
+
+    def _draw_transform_handles(self, canvas: QPixmap) -> None:
+        geometry = self._transform_geometry(canvas.width(), canvas.height())
+        if geometry is None:
+            return
+        half_width = geometry["width"] / 2.0
+        half_height = geometry["height"] / 2.0
+        handle_size = max(18.0, canvas.width() * 0.015)
+        radius = handle_size / 2.0
+        rotation_offset = max(28.0, canvas.width() * 0.035)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#38bdf8"), max(2.0, canvas.width() / 720.0)))
+        painter.translate(geometry["center_x"], geometry["center_y"])
+        painter.rotate(geometry["rotation"])
+        painter.drawRect(QRectF(-half_width, -half_height, geometry["width"], geometry["height"]))
+        painter.drawLine(QPointF(0.0, -half_height), QPointF(0.0, -half_height - rotation_offset))
+        painter.setBrush(QColor("#f8fafc"))
+        for x, y in (
+            (-half_width, -half_height), (half_width, -half_height),
+            (-half_width, half_height), (half_width, half_height),
+        ):
+            painter.drawRect(QRectF(x - radius, y - radius, handle_size, handle_size))
+        painter.setBrush(QColor("#38bdf8"))
+        painter.drawEllipse(
+            QPointF(0.0, -half_height - rotation_offset), radius * 0.9, radius * 0.9
+        )
+        painter.end()
+
+    def _frame_point(self, widget_point: QPointF) -> QPointF | None:
+        pixmap = self.pixmap()
+        base_frame = self._base_frame()
+        if pixmap is None or pixmap.isNull() or base_frame is None:
+            return None
+        frame_height, frame_width, _channels = base_frame.shape
+        if pixmap.width() <= 0 or pixmap.height() <= 0:
+            return None
+        offset_x = (self.width() - pixmap.width()) / 2.0
+        offset_y = (self.height() - pixmap.height()) / 2.0
+        return QPointF(
+            (widget_point.x() - offset_x) * frame_width / pixmap.width(),
+            (widget_point.y() - offset_y) * frame_height / pixmap.height(),
+        )
+
+    def _hit_test_transform(self, point: QPointF) -> str | None:
+        if self._visual_transform is None:
+            return None
+        base_frame = self._base_frame()
+        if base_frame is None:
+            return None
+        height, width, _channels = base_frame.shape
+        geometry = self._transform_geometry(width, height)
+        if geometry is None:
+            return None
+        dx = point.x() - geometry["center_x"]
+        dy = point.y() - geometry["center_y"]
+        radians = math.radians(-geometry["rotation"])
+        cosine, sine = math.cos(radians), math.sin(radians)
+        local_x = dx * cosine - dy * sine
+        local_y = dx * sine + dy * cosine
+        half_width = geometry["width"] / 2.0
+        half_height = geometry["height"] / 2.0
+        radius = max(18.0, width * 0.015) * 0.9
+        rotation_offset = max(28.0, width * 0.035)
+        if math.hypot(local_x, local_y + half_height + rotation_offset) <= radius * 1.6:
+            return "rotate"
+        if any(
+            math.hypot(local_x - corner_x, local_y - corner_y) <= radius * 1.8
+            for corner_x in (-half_width, half_width)
+            for corner_y in (-half_height, half_height)
+        ):
+            return "scale"
+        if abs(local_x) <= half_width and abs(local_y) <= half_height:
+            return "move"
+        return None
+
+    def _drag_transform(self, point: QPointF) -> None:
+        if self._drag_mode is None or self._visual_transform is None:
+            return
+        base_frame = self._base_frame()
+        if base_frame is None:
+            return
+        frame_height, frame_width, _channels = base_frame.shape
+        initial = self._drag_start_state
+        dx = point.x() - self._drag_start.x()
+        dy = point.y() - self._drag_start.y()
+        changes: dict[str, float] = {}
+        geometry = self._transform_geometry(frame_width, frame_height)
+        if geometry is None:
+            return
+        if self._drag_mode == "move":
+            free_width = frame_width - geometry["width"]
+            free_height = frame_height - geometry["height"]
+            if abs(free_width) > 1.0:
+                changes["position_x"] = min(1.0, max(0.0, initial["position_x"] + dx / free_width))
+            if abs(free_height) > 1.0:
+                changes["position_y"] = min(1.0, max(0.0, initial["position_y"] + dy / free_height))
+        elif self._drag_mode == "scale":
+            center_x = initial["center_x"]
+            center_y = initial["center_y"]
+            distance = max(
+                1.0, math.hypot(point.x() - center_x, point.y() - center_y)
+            )
+            changes["scale"] = min(
+                2.5, max(0.1, initial["scale"] * distance / self._drag_start_distance)
+            )
+        elif self._drag_mode == "rotate":
+            center_x = initial["center_x"]
+            center_y = initial["center_y"]
+            current_angle = math.degrees(
+                math.atan2(point.y() - center_y, point.x() - center_x)
+            )
+            delta_angle = (current_angle - self._drag_start_angle + 180.0) % 360.0 - 180.0
+            rotation = initial["rotation_deg"] + delta_angle
+            changes["rotation_deg"] = (rotation + 180.0) % 360.0 - 180.0
+
+        if not changes:
+            return
+        self._visual_transform.update(changes)
+        self._redraw()
+        self.visual_transform_changed.emit(changes, False)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._visual_transform is not None
+            and self._visual_transform.get("editable", False)
+        ):
+            point = self._frame_point(event.position())
+            mode = self._hit_test_transform(point) if point is not None else None
+            if mode is not None and point is not None:
+                base_frame = self._base_frame()
+                geometry = self._transform_geometry(base_frame.shape[1], base_frame.shape[0])
+                if geometry is not None:
+                    self._drag_mode = mode
+                    self._drag_start = point
+                    self._drag_start_state = {
+                        name: float(self._visual_transform.get(name, default))
+                        for name, default in (
+                            ("position_x", 0.5), ("position_y", 0.5),
+                            ("scale", 1.0), ("rotation_deg", 0.0),
+                        )
+                    }
+                    self._drag_start_state["center_x"] = geometry["center_x"]
+                    self._drag_start_state["center_y"] = geometry["center_y"]
+                    self._drag_start_distance = max(
+                        1.0,
+                        math.hypot(
+                            point.x() - geometry["center_x"],
+                            point.y() - geometry["center_y"],
+                        ),
+                    )
+                    self._drag_start_angle = math.degrees(
+                        math.atan2(
+                            point.y() - geometry["center_y"],
+                            point.x() - geometry["center_x"],
+                        )
+                    )
+                    self.setCursor(
+                        Qt.CursorShape.SizeFDiagCursor if mode == "scale"
+                        else Qt.CursorShape.CrossCursor if mode == "rotate"
+                        else Qt.CursorShape.ClosedHandCursor
+                    )
+                    event.accept()
+                    return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_mode is not None:
+            point = self._frame_point(event.position())
+            if point is not None:
+                self._drag_transform(point)
+            event.accept()
+            return
+        if self._visual_transform is not None and self._visual_transform.get("editable", False):
+            point = self._frame_point(event.position())
+            mode = self._hit_test_transform(point) if point is not None else None
+            self.setCursor(
+                Qt.CursorShape.SizeFDiagCursor if mode == "scale"
+                else Qt.CursorShape.CrossCursor if mode == "rotate"
+                else Qt.CursorShape.OpenHandCursor if mode == "move"
+                else Qt.CursorShape.ArrowCursor
+            )
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_mode is not None:
+            self._drag_mode = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.visual_transform_changed.emit({}, True)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._redraw()
 
     def _draw_character(self, pixmap: QPixmap) -> None:
         """リップシンクキャラクターを、フレーム画像(元解像度)の左下に重ねる。"""
@@ -297,6 +625,7 @@ class PreviewPanel(QWidget):
     current_time_changed = Signal(float)
     playback_finished = Signal()
     playback_state_changed = Signal(bool)
+    visual_transform_changed = Signal(dict, bool)
 
     def __init__(self, video_path: str | None = None) -> None:
         super().__init__()
@@ -309,6 +638,7 @@ class PreviewPanel(QWidget):
         self.loop_playback = True
 
         self.preview = VideoPreviewWidget()
+        self.preview.visual_transform_changed.connect(self.visual_transform_changed.emit)
         self.play_button = QPushButton("再生")
         self.play_button.setProperty("primary", True)
         self.play_button.clicked.connect(self.toggle_playback)
@@ -335,6 +665,9 @@ class PreviewPanel(QWidget):
     def open_video(self, video_path: str) -> bool:
         """動画ファイルを開いて再生を開始する。失敗時はFalseを返す。"""
         self.close_video()
+        if aural_engine is None:
+            self.preview.setText("動画エンジンが利用できません。アプリを再インストールしてください。")
+            return False
 
         decoder = aural_engine.VideoDecoder()
         if not decoder.open(video_path):
@@ -436,6 +769,14 @@ class PreviewPanel(QWidget):
             self.pause_playback()
         else:
             self.resume_playback()
+
+    def clear_frame(self) -> None:
+        """Clear the stale source frame when the playhead leaves all video clips."""
+        self.preview.clear_frame()
+
+    def set_transform_selection(self, state: dict | None, image_path: str | None = None) -> None:
+        """Show an editable timeline video/image clip in the preview."""
+        self.preview.set_visual_transform(state, image_path)
 
     def set_telop(self, text: str) -> None:
         """台本エディタ側から現在のセリフのテキストを受け取り、

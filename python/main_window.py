@@ -671,7 +671,7 @@ class MainWindow(QMainWindow):
         )
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.inspector_dock)
         self.tabifyDockWidget(self.script_dock, self.inspector_dock)
-        self.script_dock.raise_()
+        self.inspector_dock.raise_()
 
         self.project_browser.add_assets_requested.connect(self.add_project_asset)
         self.project_browser.asset_activated.connect(self._add_project_asset_to_timeline)
@@ -844,16 +844,19 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.script_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.inspector_dock)
         self.tabifyDockWidget(self.script_dock, self.inspector_dock)
-        self.script_dock.raise_()
+        self.inspector_dock.raise_()
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.timeline_dock)
         self.script_dock.show()
         self.timeline_dock.show()
 
-        # A narrow media bin, a generous script/inspector group, and a
-        # persistent multi-track timeline keep the preview as the main canvas.
-        self.resizeDocks([self.project_dock], [250], Qt.Orientation.Horizontal)
-        self.resizeDocks([self.script_dock], [400], Qt.Orientation.Horizontal)
-        self.resizeDocks([self.timeline_dock], [270], Qt.Orientation.Vertical)
+        # Keep side panels purposeful and compact so the viewer remains the
+        # dominant workspace, with enough vertical room for multi-track editing.
+        self.project_dock.setMinimumWidth(205)
+        self.inspector_dock.setMinimumWidth(280)
+        self.timeline_dock.setMinimumHeight(210)
+        self.resizeDocks([self.project_dock], [232], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.inspector_dock], [326], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.timeline_dock], [252], Qt.Orientation.Vertical)
 
     def _restore_workspace_layout(self) -> None:
         """Restore the user's last dock arrangement, or initialize a sensible one."""

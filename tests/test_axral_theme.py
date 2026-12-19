@@ -40,3 +40,16 @@ def test_axral_theme_covers_primary_controls_and_editor_surfaces(qapp):
     assert "QLabel#videoPreviewSurface" in stylesheet
     assert "QLabel#transcriptBubble" in stylesheet
     assert "QScrollArea#timelineScrollArea" in stylesheet
+
+
+
+def test_axral_theme_uses_compact_workstation_surfaces(qapp):
+    apply_axral_theme(qapp)
+    stylesheet = qapp.styleSheet()
+
+    assert THEME_COLORS["window"] == "#181b20"
+    assert THEME_COLORS["accent"] == "#7fbdb3"
+    assert "QTabBar::tab:selected" in stylesheet
+    assert "QMainWindow::separator" in stylesheet
+    assert "QToolBar {" in stylesheet
+    assert "border-radius: 12px" not in stylesheet

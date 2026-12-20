@@ -986,18 +986,17 @@ class TimelineEditorWidget(QWidget):
         layout.setContentsMargins(8, 7, 8, 8)
         layout.setSpacing(6)
 
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(5)
-        for group in self.workspace_toolbar_groups():
-            if toolbar.count():
-                toolbar.addSpacing(6)
-            for control in group:
-                toolbar.addWidget(control)
-        toolbar.addStretch(1)
-        toolbar.addWidget(self.selection_label)
-        toolbar.addWidget(self.status_label)
-        self._workspace_toolbar_layout = toolbar
         if not self.external_toolbar:
+            toolbar = QHBoxLayout()
+            toolbar.setSpacing(5)
+            for group in self.workspace_toolbar_groups():
+                if toolbar.count():
+                    toolbar.addSpacing(6)
+                for control in group:
+                    toolbar.addWidget(control)
+            toolbar.addStretch(1)
+            toolbar.addWidget(self.selection_label)
+            toolbar.addWidget(self.status_label)
             layout.addLayout(toolbar)
 
         self.audio_controls_widget = QWidget()

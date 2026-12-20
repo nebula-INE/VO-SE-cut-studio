@@ -750,7 +750,7 @@ class MainWindow(QMainWindow):
         self.playhead_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         status = self.statusBar()
-        status.addPermanentWidget(self.timeline_panel.status_label, 1)
+        status.addPermanentWidget(self.timeline_panel.status_label)
         status.addPermanentWidget(self.timeline_panel.selection_label)
         status.addPermanentWidget(self.playhead_status_label)
         status.addPermanentWidget(self.project_status_label)
@@ -2083,6 +2083,8 @@ class MainWindow(QMainWindow):
             return
 
         start_seconds = self.timeline_panel.playhead_seconds
+        if hasattr(self, "playhead_status_label"):
+            self.playhead_status_label.setText(self._format_timeline_time(start_seconds))
         self._timeline_playback_requested = True
         self._timeline_playback_generation += 1
         generation = self._timeline_playback_generation
@@ -2127,6 +2129,8 @@ class MainWindow(QMainWindow):
         if not self._timeline_playback_requested or self.preview_panel.is_playing:
             return
         self.timeline_panel.set_playhead(seconds)
+        if hasattr(self, "playhead_status_label"):
+            self.playhead_status_label.setText(self._format_timeline_time(seconds))
         self._update_timeline_lipsync(seconds)
         self._update_vrm_timeline_pose(seconds)
 
@@ -2153,6 +2157,8 @@ class MainWindow(QMainWindow):
         clip = self.timeline_panel.model.get_clip(self._active_timeline_video_clip_id or "")
         if clip is not None and clip.kind == "video":
             timeline_seconds = clip.timeline_time_at(source_seconds)
+            if hasattr(self, "playhead_status_label"):
+                self.playhead_status_label.setText(self._format_timeline_time(timeline_seconds))
             self.timeline_panel.set_playhead(timeline_seconds)
             self._sync_preview_transform_selection(seconds=timeline_seconds)
             self._update_timeline_lipsync(timeline_seconds)

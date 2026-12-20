@@ -23,6 +23,7 @@ def qapp():
 
 def test_viewer_focus_mode_restores_each_panels_previous_visibility(qapp):
     window = QMainWindow()
+    window.menuBar().addMenu("ファイル")
     window.setCentralWidget(QWidget(window))
 
     visible_dock = QDockWidget("Visible", window)

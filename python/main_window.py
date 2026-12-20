@@ -24,7 +24,7 @@ import wave
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QRunnable, QThreadPool
-from PySide6.QtGui import QActionGroup
+from PySide6.QtGui import QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QInputDialog,
+    QLabel,
     QTabWidget,
     QToolBar,
 )
@@ -527,7 +528,9 @@ class MainWindow(QMainWindow):
         self.script_panel.synth_audio_ready.connect(self._on_synth_audio_ready)
         self.script_panel.synth_audio_batch_finished.connect(self._persist_pending_generated_audio)
 
-        self.timeline_panel = TimelineEditorWidget(TimelineModel.create_default())
+        self.timeline_panel = TimelineEditorWidget(
+            TimelineModel.create_default(), external_toolbar=True
+        )
         self.timeline_audio = TimelineAudioPlayback(
             lambda: self.timeline_panel.model,
             self._resolve_timeline_audio_asset,
@@ -679,39 +682,88 @@ class MainWindow(QMainWindow):
         self._refresh_project_browser()
         self._update_clip_inspector("")
 
-        self._build_menu()
         self._build_quick_toolbar()
-        self._restore_workspace_layout()
         self.statusBar().setSizeGripEnabled(False)
+        self._build_status_indicators()
+        self._build_menu()
+        self._restore_workspace_layout()
         self._refresh_window_title()
 
     def _build_quick_toolbar(self) -> None:
-        """Expose the most common project actions in a compact, consistent strip."""
-        toolbar = QToolBar("クイック操作", self)
-        toolbar.setObjectName("mainToolbar")
-        toolbar.setMovable(False)
-        toolbar.setFloatable(False)
-        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        toolbar.setContentsMargins(6, 2, 6, 2)
+        """Build separate project and editing strips using the native timeline controls."""
+        self.project_toolbar = QToolBar("プロジェクト", self)
+        self.project_toolbar.setObjectName("projectToolbar")
+        self.project_toolbar.setMovable(False)
+        self.project_toolbar.setFloatable(False)
+        self.project_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
 
-        open_action = toolbar.addAction("プロジェクトを開く")
-        open_action.triggered.connect(self.open_project)
-        save_action = toolbar.addAction("保存")
-        save_action.triggered.connect(self.save_project)
-        toolbar.addSeparator()
-        asset_action = toolbar.addAction("素材を追加")
-        asset_action.triggered.connect(self.add_project_asset)
-        video_action = toolbar.addAction("動画を開く")
-        video_action.triggered.connect(self.open_video_dialog)
-        toolbar.addSeparator()
-        export_action = toolbar.addAction("MP4を書き出す")
-        export_action.triggered.connect(self.export_timeline_full_video)
-        export_button = toolbar.widgetForAction(export_action)
+        def add_project_action(
+            label: str,
+            callback,
+            shortcut: str | None = None,
+        ):
+            action = self.project_toolbar.addAction(label)
+            action.triggered.connect(callback)
+            if shortcut:
+                action.setShortcut(QKeySequence(shortcut))
+                action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            return action
+
+        add_project_action("新規", self.new_project, "Ctrl+N")
+        add_project_action("開く", self.open_project, "Ctrl+O")
+        add_project_action("保存", self.save_project, "Ctrl+S")
+        self.project_toolbar.addSeparator()
+        add_project_action("素材を追加", self.add_project_asset)
+        add_project_action("動画を開く", self.open_video_dialog)
+        self.project_toolbar.addSeparator()
+        export_action = add_project_action("MP4を書き出す", self.export_timeline_full_video)
+        export_button = self.project_toolbar.widgetForAction(export_action)
         if export_button is not None:
             export_button.setProperty("primary", True)
             export_button.style().unpolish(export_button)
             export_button.style().polish(export_button)
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.project_toolbar)
+
+        self.edit_toolbar = QToolBar("編集", self)
+        self.edit_toolbar.setObjectName("editToolbar")
+        self.edit_toolbar.setMovable(False)
+        self.edit_toolbar.setFloatable(False)
+        self.edit_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        for group_index, group in enumerate(self.timeline_panel.workspace_toolbar_groups()):
+            if group_index:
+                self.edit_toolbar.addSeparator()
+            for control in group:
+                self.edit_toolbar.addWidget(control)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.edit_toolbar)
+
+    def _build_status_indicators(self) -> None:
+        """Keep save state and exact playhead position visible while editing."""
+        self.project_status_label = QLabel()
+        self.project_status_label.setObjectName("workspaceStatus")
+        self.project_status_label.setMinimumWidth(82)
+        self.project_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.playhead_status_label = QLabel("00:00:00.000")
+        self.playhead_status_label.setObjectName("playheadStatus")
+        self.playhead_status_label.setMinimumWidth(104)
+        self.playhead_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        status = self.statusBar()
+        status.addPermanentWidget(self.timeline_panel.status_label, 1)
+        status.addPermanentWidget(self.timeline_panel.selection_label)
+        status.addPermanentWidget(self.playhead_status_label)
+        status.addPermanentWidget(self.project_status_label)
+
+    @staticmethod
+    def _format_timeline_time(seconds: float) -> str:
+        milliseconds = max(0, int(round(float(seconds) * 1000.0)))
+        hours, remainder = divmod(milliseconds, 3_600_000)
+        minutes, remainder = divmod(remainder, 60_000)
+        whole_seconds, milliseconds = divmod(remainder, 1000)
+        return (
+            f"{hours:02d}:{minutes:02d}:"
+            f"{whole_seconds:02d}.{milliseconds:03d}"
+        )
 
     def _build_menu(self) -> None:
         menu_bar = self.menuBar()
@@ -804,6 +856,13 @@ class MainWindow(QMainWindow):
         toggle_inspector_action = self.inspector_dock.toggleViewAction()
         toggle_inspector_action.setText("インスペクターを表示")
         view_menu.addAction(toggle_inspector_action)
+        view_menu.addSeparator()
+        project_toolbar_action = self.project_toolbar.toggleViewAction()
+        project_toolbar_action.setText("プロジェクトツールバーを表示")
+        view_menu.addAction(project_toolbar_action)
+        edit_toolbar_action = self.edit_toolbar.toggleViewAction()
+        edit_toolbar_action.setText("編集ツールバーを表示")
+        view_menu.addAction(edit_toolbar_action)
 
         if self.preview_3d_dock is not None:
             # モード切り替えUI(基礎): 2Dキャラクター(常時表示)に加えて、
@@ -871,6 +930,8 @@ class MainWindow(QMainWindow):
         clear_saved_workspace_layout()
         self.showNormal()
         self.resize(1440, 900)
+        self.project_toolbar.show()
+        self.edit_toolbar.show()
         self._apply_default_workspace_layout()
         self.statusBar().showMessage("ウィンドウ配置を初期状態に戻しました", 4000)
 
@@ -1221,6 +1282,17 @@ class MainWindow(QMainWindow):
         name = self._project.name or "Untitled"
         dirty_marker = " *" if self._project_dirty else ""
         self.setWindowTitle(f"Axral Cut Studio — {name}{dirty_marker}")
+        if hasattr(self, "project_status_label"):
+            self.project_status_label.setText(
+                "● 未保存" if self._project_dirty else "✓ 保存済み"
+            )
+            self.project_status_label.setProperty("dirty", self._project_dirty)
+            self.project_status_label.style().unpolish(self.project_status_label)
+            self.project_status_label.style().polish(self.project_status_label)
+            self.project_status_label.setToolTip(
+                "変更があります。保存してください。"
+                if self._project_dirty else "すべて保存済みです。"
+            )
 
     def _mark_project_dirty(self) -> None:
         self._project_dirty = True
@@ -2035,6 +2107,8 @@ class MainWindow(QMainWindow):
         self.timeline_audio.pause()
         self.timeline_panel.set_playback_state(False)
         self.timeline_panel.set_playhead(0.0)
+        if hasattr(self, "playhead_status_label"):
+            self.playhead_status_label.setText(self._format_timeline_time(0.0))
         self._update_timeline_lipsync(0.0)
         self._update_vrm_timeline_pose(0.0)
         if self.preview_panel.decoder is not None:
@@ -2252,6 +2326,8 @@ class MainWindow(QMainWindow):
 
     def _on_timeline_playhead_changed(self, seconds: float) -> None:
         """Seek source media using the clip mapping at the requested timeline time."""
+        if hasattr(self, "playhead_status_label"):
+            self.playhead_status_label.setText(self._format_timeline_time(seconds))
         if not self._timeline_playback_transition:
             self._timeline_playback_generation += 1
             self._pending_timeline_clip_id = None

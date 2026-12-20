@@ -53,3 +53,15 @@ def test_axral_theme_uses_compact_workstation_surfaces(qapp):
     assert "QMainWindow::separator" in stylesheet
     assert "QToolBar {" in stylesheet
     assert "border-radius: 12px" not in stylesheet
+
+
+
+def test_workstation_toolbars_and_status_indicators_have_dedicated_styles(qapp):
+    apply_axral_theme(qapp)
+    stylesheet = qapp.styleSheet()
+
+    assert "QToolBar#projectToolbar" in stylesheet
+    assert "QToolBar#editToolbar" in stylesheet
+    assert 'QLabel#workspaceStatus[dirty="true"]' in stylesheet
+    assert "QLabel#playheadStatus" in stylesheet
+    assert "QWidget#timelineKeyframeControls" in stylesheet

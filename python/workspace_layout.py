@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QMainWindow
 _ORGANIZATION = "Axral"
 _APPLICATION = "CutStudio"
 _SETTINGS_PREFIX = "workspace"
-_LAYOUT_VERSION = 2
+_LAYOUT_VERSION = 3
 
 
 def _default_settings() -> QSettings:

@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QDockWidget, QMainWindow, QToolBar, QWidget
+from PySide6.QtWidgets import QApplication, QDockWidget, QLabel, QMainWindow, QToolBar, QWidget
 
 from workspace_focus import ViewerFocusController
 
@@ -24,6 +24,7 @@ def qapp():
 def test_viewer_focus_mode_restores_each_panels_previous_visibility(qapp):
     window = QMainWindow()
     window.menuBar().addMenu("ファイル")
+    window.statusBar().addPermanentWidget(QLabel("Ready"))
     window.setCentralWidget(QWidget(window))
 
     visible_dock = QDockWidget("Visible", window)

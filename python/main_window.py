@@ -723,6 +723,7 @@ class MainWindow(QMainWindow):
             export_button.style().unpolish(export_button)
             export_button.style().polish(export_button)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.project_toolbar)
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
 
         self.edit_toolbar = QToolBar("編集", self)
         self.edit_toolbar.setObjectName("editToolbar")

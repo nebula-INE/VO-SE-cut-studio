@@ -24,7 +24,7 @@ import wave
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QRunnable, QThreadPool
-from PySide6.QtGui import QActionGroup, QKeySequence
+from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from axral_theme import apply_axral_theme
+from workspace_focus import ViewerFocusController
 from workspace_layout import (
     clear_workspace_layout as clear_saved_workspace_layout,
     restore_workspace_layout as restore_saved_workspace_layout,
@@ -681,6 +682,7 @@ class MainWindow(QMainWindow):
         self.clip_inspector.edit_requested.connect(self._apply_clip_inspector_edit)
         self._refresh_project_browser()
         self._update_clip_inspector("")
+        self._viewer_focus_controller = ViewerFocusController(self)
 
         self._build_quick_toolbar()
         self.statusBar().setSizeGripEnabled(False)
@@ -736,6 +738,19 @@ class MainWindow(QMainWindow):
             for control in group:
                 self.edit_toolbar.addWidget(control)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.edit_toolbar)
+
+    def _set_viewer_focus_mode(self, enabled: bool) -> None:
+        """Temporarily hide workspace chrome so the preview can use the full canvas."""
+        self._viewer_focus_controller.set_enabled(enabled)
+        if enabled:
+            self.preview_panel.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _toggle_viewer_focus_mode(self) -> None:
+        self._viewer_focus_action.setChecked(not self._viewer_focus_action.isChecked())
+
+    def _exit_viewer_focus_mode(self) -> None:
+        if self._viewer_focus_action.isChecked():
+            self._viewer_focus_action.setChecked(False)
 
     def _build_status_indicators(self) -> None:
         """Keep save state and exact playhead position visible while editing."""
@@ -864,6 +879,20 @@ class MainWindow(QMainWindow):
         edit_toolbar_action = self.edit_toolbar.toggleViewAction()
         edit_toolbar_action.setText("編集ツールバーを表示")
         view_menu.addAction(edit_toolbar_action)
+        view_menu.addSeparator()
+        self._viewer_focus_action = view_menu.addAction("ビューア集中モード")
+        self._viewer_focus_action.setCheckable(True)
+        self._viewer_focus_action.setToolTip("F11でプレビューに集中し、もう一度F11またはEscapeで元に戻します")
+        self._viewer_focus_action.toggled.connect(self._set_viewer_focus_mode)
+
+        self._viewer_focus_shortcut = QShortcut(QKeySequence("F11"), self)
+        self._viewer_focus_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._viewer_focus_shortcut.activated.connect(self._toggle_viewer_focus_mode)
+        self._viewer_focus_escape_shortcut = QShortcut(QKeySequence("Escape"), self)
+        self._viewer_focus_escape_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._viewer_focus_escape_shortcut.setEnabled(False)
+        self._viewer_focus_escape_shortcut.activated.connect(self._exit_viewer_focus_mode)
+        self._viewer_focus_action.toggled.connect(self._viewer_focus_escape_shortcut.setEnabled)
 
         if self.preview_3d_dock is not None:
             # モード切り替えUI(基礎): 2Dキャラクター(常時表示)に加えて、
@@ -928,6 +957,8 @@ class MainWindow(QMainWindow):
 
     def reset_workspace_layout(self) -> None:
         """Return all editor panels to the standard arrangement."""
+        if self._viewer_focus_action.isChecked():
+            self._viewer_focus_action.setChecked(False)
         clear_saved_workspace_layout()
         self.showNormal()
         self.resize(1440, 900)

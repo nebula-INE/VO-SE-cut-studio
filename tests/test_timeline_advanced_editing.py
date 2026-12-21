@@ -300,6 +300,64 @@ def test_invalid_track_drop_after_valid_preview_cancels_entire_drag(qapp):
     editor.deleteLater()
 
 
+def test_invalid_release_position_cancels_without_final_move_event(qapp):
+    model = TimelineModel.create_default()
+    source_track = next(track for track in model.tracks if track.kind == "video")
+    valid_track = model.add_track("Video 2", "video")
+    invalid_track = next(track for track in model.tracks if track.kind == "audio")
+    clip = model.add_clip(
+        source_track.id, "video", "generated scene", 2.0,
+        start=2.0, asset_id="generated-scene",
+    )
+    clip.auto_generated = True
+    editor = TimelineEditorWidget(model)
+    canvas = editor.canvas
+    canvas.resize(1500, 700)
+    rect = canvas._clip_rect(clip)
+    assert rect is not None
+    x = rect.center().x()
+    source_y = rect.center().y()
+
+    def track_center_y(track):
+        index = model.tracks.index(track)
+        return (
+            canvas.RULER_HEIGHT
+            + index * canvas.ROW_HEIGHT
+            + canvas.CLIP_INSET
+            + canvas.CLIP_HEIGHT / 2
+        )
+
+    original_start = clip.start
+    canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        x, source_y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+    ))
+    canvas.mouseMoveEvent(_mouse_event(
+        QEvent.Type.MouseMove,
+        x + 180.0, track_center_y(valid_track),
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+    ))
+    assert clip.track_id == valid_track.id
+    assert clip.start > original_start
+
+    # The release event itself lands on an incompatible track. No final
+    # mouse-move event is delivered for this position.
+    canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        x + 260.0, track_center_y(invalid_track),
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+    ))
+
+    assert clip.track_id == source_track.id
+    assert clip.start == pytest.approx(original_start)
+    assert clip.auto_generated is True
+    assert not editor.undo_button.isEnabled()
+
+    editor.close()
+    editor.deleteLater()
+
+
 def test_multi_select_drag_drop_moves_all_clips_by_same_track_offset(qapp):
     model = TimelineModel.create_default()
     source_track = next(track for track in model.tracks if track.kind == "video")

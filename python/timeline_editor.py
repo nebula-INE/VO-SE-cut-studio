@@ -544,6 +544,7 @@ class TimelineCanvas(QWidget):
                 "fade_in": selected.fade_in,
                 "fade_out": selected.fade_out,
                 "track_id": selected.track_id,
+                "auto_generated": selected.auto_generated,
             }
         if event.modifiers() & Qt.KeyboardModifier.AltModifier:
             # Alt-drag is a slip edit: preserve timeline placement and duration.
@@ -739,6 +740,26 @@ class TimelineCanvas(QWidget):
             self._drag_clip_id = None
             self.update()
             return
+        if (
+            self._drag_mode == "move"
+            and self._drop_target_track_id is not None
+            and not self._drop_target_valid
+        ):
+            # A red destination is a rejected drop, not a request to keep the
+            # last valid preview position. Restore the complete drag snapshot.
+            for selected_id, original in self._drag_originals.items():
+                original_clip = self.model.get_clip(selected_id)
+                if original_clip is None:
+                    continue
+                original_clip.start = float(original["start"])
+                original_clip.track_id = str(original["track_id"])
+                if "auto_generated" in original:
+                    original_clip.auto_generated = bool(original["auto_generated"])
+            origin_track_id = self._originals_track_id()
+            if origin_track_id is not None:
+                self.selected_track_id = origin_track_id
+                self.track_selection_changed.emit(origin_track_id)
+            self._drag_changed = False
         if self._drag_changed:
             self.changed.emit()
         self._drag_mode = None

@@ -870,23 +870,26 @@ def test_editor_cut_group_paste_and_undo_redo(qapp):
     assert len(editor.model.clips) == 2
     restored_first = editor.model.get_clip(first.id)
     assert restored_first is not None
-    editor.canvas._select_clip_with_modifiers(
-        restored_first, Qt.KeyboardModifier.NoModifier
-    )
+    assert editor.canvas.selected_clip_ids == {first.id, second.id}
+    assert editor.canvas.selected_clip_id == first.id
     editor.copy_selected()
     editor.canvas.playhead_seconds = 7.0
     editor.paste_selected()
 
     pasted = [clip for clip in editor.model.clips if clip.id not in {first.id, second.id}]
     assert len(pasted) == 2
+    pasted_ids = {clip.id for clip in pasted}
+    assert editor.canvas.selected_clip_ids == pasted_ids
     pasted_by_kind = {clip.kind: clip for clip in pasted}
     assert pasted_by_kind["video"].start == pytest.approx(7.0)
     assert pasted_by_kind["audio"].start == pytest.approx(9.0)
     assert pasted_by_kind["video"].group_id == pasted_by_kind["audio"].group_id
     editor.undo()
     assert len(editor.model.clips) == 2
+    assert editor.canvas.selected_clip_ids == {first.id, second.id}
     editor.redo()
     assert len(editor.model.clips) == 4
+    assert editor.canvas.selected_clip_ids == pasted_ids
 
     editor.close()
     editor.deleteLater()

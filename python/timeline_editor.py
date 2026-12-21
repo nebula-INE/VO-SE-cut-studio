@@ -985,7 +985,7 @@ class TimelineEditorWidget(QWidget):
         self._undo_history_bytes = 0
         self._redo_history_bytes = 0
         self._history_restoring = False
-        self._history_current_state = self.model.to_dict()
+        self._history_current_state = self._history_snapshot()
         self._history_current_size = self._history_snapshot_size(
             self._history_current_state
         )
@@ -1311,6 +1311,35 @@ class TimelineEditorWidget(QWidget):
             ),
         )
 
+    def _history_snapshot(self) -> dict:
+        """Capture timeline content and the selection needed to resume editing."""
+        canvas = getattr(self, "canvas", None)
+        return {
+            "model": self.model.to_dict(),
+            "selected_clip_ids": sorted(canvas.selected_clip_ids) if canvas else [],
+            "selected_clip_id": canvas.selected_clip_id if canvas else None,
+            "selected_track_id": canvas.selected_track_id if canvas else None,
+        }
+
+    def _sync_current_history_selection(self) -> None:
+        """Keep the current snapshot's selection fresh without creating an undo step."""
+        if self._history_restoring or not hasattr(self, "canvas"):
+            return
+        try:
+            current_model = self.model.to_dict()
+        except TimelineError:
+            return
+        if current_model != self._history_current_state.get("model"):
+            # A model edit is awaiting _capture_history; preserve its pre-edit
+            # selection in the snapshot that will become the undo target.
+            return
+        snapshot = dict(self._history_current_state)
+        snapshot["selected_clip_ids"] = sorted(self.canvas.selected_clip_ids)
+        snapshot["selected_clip_id"] = self.canvas.selected_clip_id
+        snapshot["selected_track_id"] = self.canvas.selected_track_id
+        self._history_current_state = snapshot
+        self._history_current_size = self._history_snapshot_size(snapshot)
+
     @staticmethod
     def _history_snapshot_size(snapshot: dict) -> int:
         """Estimate the retained JSON snapshot size for bounded undo memory."""
@@ -1360,7 +1389,7 @@ class TimelineEditorWidget(QWidget):
         if self._history_restoring:
             return
         try:
-            snapshot = self.model.to_dict()
+            snapshot = self._history_snapshot()
         except TimelineError:
             return
         if snapshot == self._history_current_state:
@@ -1375,27 +1404,30 @@ class TimelineEditorWidget(QWidget):
         self._sync_history_controls()
 
     def _restore_history(self, snapshot: dict) -> None:
-        restored = TimelineModel.from_dict(snapshot)
-        self.model.tracks = restored.tracks
-        self.model.clips = restored.clips
-        self.model.frame_rate = restored.frame_rate
-        self.canvas.model = self.model
-        selected_ids = set(self.canvas.selected_clip_ids)
-        active_id = self.selected_clip_id
-        track_id = self.canvas.selected_track_id
-        self.canvas._set_selection(selected_ids, active_id)
-        if track_id and self.model.get_track(track_id) is not None:
-            self.canvas.selected_track_id = track_id
-        else:
-            self.canvas.selected_track_id = None
-        self._sync_track_lock_button()
+        restored = TimelineModel.from_dict(snapshot["model"])
         self._history_restoring = True
         try:
+            self.model.tracks = restored.tracks
+            self.model.clips = restored.clips
+            self.model.frame_rate = restored.frame_rate
+            self.canvas.model = self.model
+            valid_clip_ids = {clip.id for clip in self.model.clips}
+            selected_ids = set(snapshot.get("selected_clip_ids", [])) & valid_clip_ids
+            active_id = snapshot.get("selected_clip_id")
+            if active_id not in selected_ids:
+                active_id = None
+            self.canvas._set_selection(selected_ids, active_id)
+            track_id = snapshot.get("selected_track_id")
+            if track_id and self.model.get_track(track_id) is not None:
+                self.canvas.selected_track_id = track_id
+            else:
+                self.canvas.selected_track_id = None
+            self._sync_track_lock_button()
             self.refresh()
             self.changed.emit()
         finally:
             self._history_restoring = False
-        self._history_current_state = self.model.to_dict()
+        self._history_current_state = self._history_snapshot()
         self._history_current_size = self._history_snapshot_size(
             self._history_current_state
         )
@@ -1507,6 +1539,7 @@ class TimelineEditorWidget(QWidget):
         )
 
     def _on_selection_changed(self, clip_id: str) -> None:
+        self._sync_current_history_selection()
         selected = [
             self.model.get_clip(item_id)
             for item_id in self.canvas.selected_clip_ids
@@ -1844,7 +1877,7 @@ class TimelineEditorWidget(QWidget):
         self._redo_history_sizes.clear()
         self._undo_history_bytes = 0
         self._redo_history_bytes = 0
-        self._history_current_state = self.model.to_dict()
+        self._history_current_state = self._history_snapshot()
         self._history_current_size = self._history_snapshot_size(
             self._history_current_state
         )

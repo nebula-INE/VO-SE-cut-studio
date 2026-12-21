@@ -300,6 +300,42 @@ def test_invalid_track_drop_after_valid_preview_cancels_entire_drag(qapp):
     editor.deleteLater()
 
 
+def test_clicking_clip_without_drag_preserves_auto_generated_flag(qapp):
+    model = TimelineModel.create_default()
+    source_track = next(track for track in model.tracks if track.kind == "video")
+    clip = model.add_clip(
+        source_track.id, "video", "generated scene", 2.0,
+        start=2.0, asset_id="generated-scene",
+    )
+    clip.auto_generated = True
+    editor = TimelineEditorWidget(model)
+    canvas = editor.canvas
+    canvas.resize(1500, 700)
+    rect = canvas._clip_rect(clip)
+    assert rect is not None
+    x = rect.center().x()
+    y = rect.center().y()
+
+    canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        x, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+    ))
+    canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        x, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+    ))
+
+    assert clip.auto_generated is True
+    assert clip.start == pytest.approx(2.0)
+    assert clip.track_id == source_track.id
+    assert not editor.undo_button.isEnabled()
+
+    editor.close()
+    editor.deleteLater()
+
+
 def test_invalid_release_position_cancels_without_final_move_event(qapp):
     model = TimelineModel.create_default()
     source_track = next(track for track in model.tracks if track.kind == "video")

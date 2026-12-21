@@ -577,3 +577,56 @@ def test_audio_volume_keyframe_controls_disable_outside_clip_and_on_locked_track
     assert not editor.add_keyframe_button.isEnabled()
     editor.close()
     editor.deleteLater()
+
+
+
+def test_external_toolbar_mode_exposes_native_editing_controls(qapp):
+    editor = TimelineEditorWidget(
+        TimelineModel.create_default(), external_toolbar=True
+    )
+
+    groups = editor.workspace_toolbar_groups()
+    controls = [control for group in groups for control in group]
+
+    assert len(groups) == 6
+    assert editor.playback_button in controls
+    assert editor.split_button in controls
+    assert editor.undo_button in controls
+    assert editor.redo_button in controls
+    assert editor.track_lock_button in controls
+    assert editor.layout().count() == 4
+    assert editor.playback_button.parent() is None
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_clip_property_rows_only_show_for_matching_selection(qapp):
+    model = TimelineModel.create_default()
+    audio_track = next(item for item in model.tracks if item.kind == "audio")
+    video_track = next(item for item in model.tracks if item.kind == "video")
+    audio = model.add_clip(audio_track.id, "audio", "music.wav", 3.0, asset_id="music")
+    video = model.add_clip(video_track.id, "video", "scene.mp4", 3.0, asset_id="scene")
+    editor = TimelineEditorWidget(model)
+
+    assert editor.audio_controls_widget.isHidden()
+    assert editor.keyframe_controls_widget.isHidden()
+    assert editor.character_controls_widget.isHidden()
+
+    editor.canvas._set_selected_clip(audio.id)
+    assert not editor.audio_controls_widget.isHidden()
+    assert not editor.keyframe_controls_widget.isHidden()
+    assert editor.character_controls_widget.isHidden()
+
+    editor.canvas._set_selected_clip(video.id)
+    assert editor.audio_controls_widget.isHidden()
+    assert not editor.keyframe_controls_widget.isHidden()
+    assert not editor.character_controls_widget.isHidden()
+
+    editor.canvas._set_selection(set(), None)
+    assert editor.audio_controls_widget.isHidden()
+    assert editor.keyframe_controls_widget.isHidden()
+    assert editor.character_controls_widget.isHidden()
+
+    editor.close()
+    editor.deleteLater()

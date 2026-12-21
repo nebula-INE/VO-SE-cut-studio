@@ -821,9 +821,15 @@ class TimelineEditorWidget(QWidget):
     playback_toggle_requested = Signal()
     playback_stop_requested = Signal()
 
-    def __init__(self, model: TimelineModel | None = None) -> None:
+    def __init__(
+        self,
+        model: TimelineModel | None = None,
+        *,
+        external_toolbar: bool = False,
+    ) -> None:
         super().__init__()
         self.model = model or TimelineModel.create_default()
+        self.external_toolbar = bool(external_toolbar)
         self.beat_grid_config: dict[str, float | int | bool] | None = None
         self._undo_history: list[dict] = []
         self._redo_history: list[dict] = []
@@ -966,33 +972,6 @@ class TimelineEditorWidget(QWidget):
             control.setEnabled(False)
             control.setKeyboardTracking(False)
 
-        toolbar = QHBoxLayout()
-        toolbar.addWidget(self.playback_button)
-        toolbar.addWidget(self.stop_playback_button)
-        toolbar.addSpacing(8)
-        toolbar.addWidget(self.add_clip_button)
-        toolbar.addWidget(self.add_track_button)
-        toolbar.addSpacing(8)
-        toolbar.addWidget(self.split_button)
-        toolbar.addWidget(self.duplicate_button)
-        toolbar.addWidget(self.group_button)
-        toolbar.addWidget(self.ungroup_button)
-        toolbar.addWidget(self.delete_button)
-        toolbar.addSpacing(8)
-        toolbar.addWidget(self.zoom_out_button)
-        toolbar.addWidget(self.zoom_in_button)
-        toolbar.addWidget(self.beat_snap_checkbox)
-        toolbar.addWidget(self.frame_snap_checkbox)
-        toolbar.addWidget(self.undo_button)
-        toolbar.addWidget(self.redo_button)
-        toolbar.addWidget(self.ripple_edit_checkbox)
-        toolbar.addWidget(self.roll_edit_checkbox)
-        toolbar.addWidget(self.ripple_delete_button)
-        toolbar.addWidget(self.track_lock_button)
-        toolbar.addWidget(self.selection_label)
-        toolbar.addStretch(1)
-        toolbar.addWidget(self.status_label)
-
         self.canvas = TimelineCanvas(self.model)
         self.scroll = QScrollArea()
         self.scroll.setObjectName("timelineScrollArea")
@@ -1002,7 +981,29 @@ class TimelineEditorWidget(QWidget):
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
 
-        audio_controls = QHBoxLayout()
+        self.setObjectName("timelineEditorPanel")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 7, 8, 8)
+        layout.setSpacing(6)
+
+        if not self.external_toolbar:
+            toolbar = QHBoxLayout()
+            toolbar.setSpacing(5)
+            for group in self.workspace_toolbar_groups():
+                if toolbar.count():
+                    toolbar.addSpacing(6)
+                for control in group:
+                    toolbar.addWidget(control)
+            toolbar.addStretch(1)
+            toolbar.addWidget(self.selection_label)
+            toolbar.addWidget(self.status_label)
+            layout.addLayout(toolbar)
+
+        self.audio_controls_widget = QWidget()
+        self.audio_controls_widget.setObjectName("timelineAudioControls")
+        audio_controls = QHBoxLayout(self.audio_controls_widget)
+        audio_controls.setContentsMargins(0, 0, 0, 0)
+        audio_controls.setSpacing(6)
         audio_controls.addWidget(QLabel("選択音声クリップ"))
         audio_controls.addWidget(QLabel("音量"))
         audio_controls.addWidget(self.volume_spinbox)
@@ -1012,13 +1013,27 @@ class TimelineEditorWidget(QWidget):
         audio_controls.addWidget(self.fade_out_spinbox)
         audio_controls.addStretch(1)
 
-        self.setObjectName("timelineEditorPanel")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(9)
-        toolbar.setSpacing(7)
-        layout.addLayout(toolbar)
-        character_controls = QHBoxLayout()
+        self.keyframe_controls_widget = QWidget()
+        self.keyframe_controls_widget.setObjectName("timelineKeyframeControls")
+        keyframe_controls = QHBoxLayout(self.keyframe_controls_widget)
+        keyframe_controls.setContentsMargins(0, 0, 0, 0)
+        keyframe_controls.setSpacing(6)
+        keyframe_controls.addWidget(QLabel("キーフレーム"))
+        keyframe_controls.addWidget(self.keyframe_property_combo)
+        keyframe_controls.addWidget(QLabel("値"))
+        keyframe_controls.addWidget(self.keyframe_value_spinbox)
+        keyframe_controls.addWidget(QLabel("補間"))
+        keyframe_controls.addWidget(self.keyframe_interpolation_combo)
+        keyframe_controls.addWidget(self.add_keyframe_button)
+        keyframe_controls.addWidget(self.remove_keyframe_button)
+        keyframe_controls.addWidget(self.keyframe_count_label)
+        keyframe_controls.addStretch(1)
+
+        self.character_controls_widget = QWidget()
+        self.character_controls_widget.setObjectName("timelineCharacterControls")
+        character_controls = QHBoxLayout(self.character_controls_widget)
+        character_controls.setContentsMargins(0, 0, 0, 0)
+        character_controls.setSpacing(6)
         character_controls.addWidget(QLabel("選択キャラクター"))
         character_controls.addWidget(self.auto_character_position_checkbox)
         character_controls.addWidget(QLabel("X"))
@@ -1031,21 +1046,9 @@ class TimelineEditorWidget(QWidget):
         character_controls.addWidget(self.character_rotation_spinbox)
         character_controls.addStretch(1)
 
-        keyframe_controls = QHBoxLayout()
-        keyframe_controls.addWidget(QLabel("キーフレーム"))
-        keyframe_controls.addWidget(self.keyframe_property_combo)
-        keyframe_controls.addWidget(QLabel("値"))
-        keyframe_controls.addWidget(self.keyframe_value_spinbox)
-        keyframe_controls.addWidget(QLabel("補間"))
-        keyframe_controls.addWidget(self.keyframe_interpolation_combo)
-        keyframe_controls.addWidget(self.add_keyframe_button)
-        keyframe_controls.addWidget(self.remove_keyframe_button)
-        keyframe_controls.addWidget(self.keyframe_count_label)
-        keyframe_controls.addStretch(1)
-
-        layout.addLayout(audio_controls)
-        layout.addLayout(keyframe_controls)
-        layout.addLayout(character_controls)
+        layout.addWidget(self.audio_controls_widget)
+        layout.addWidget(self.keyframe_controls_widget)
+        layout.addWidget(self.character_controls_widget)
         layout.addWidget(self.scroll, stretch=1)
 
         self.canvas.changed.connect(self._on_canvas_changed)
@@ -1103,6 +1106,38 @@ class TimelineEditorWidget(QWidget):
         self.position_y_spinbox.valueChanged.connect(self._apply_character_controls)
         self.character_scale_spinbox.valueChanged.connect(self._apply_character_controls)
         self.character_rotation_spinbox.valueChanged.connect(self._apply_character_controls)
+        self._on_selection_changed("")
+
+    def workspace_toolbar_groups(self) -> tuple[tuple[QWidget, ...], ...]:
+        """Return editing controls grouped for a main-window toolbar.
+
+        The same controls remain available in a standalone TimelineEditorWidget;
+        the main application can relocate them without duplicating behavior.
+        """
+        return (
+            (self.playback_button, self.stop_playback_button),
+            (self.add_clip_button, self.add_track_button),
+            (
+                self.split_button,
+                self.duplicate_button,
+                self.group_button,
+                self.ungroup_button,
+                self.delete_button,
+            ),
+            (
+                self.zoom_out_button,
+                self.zoom_in_button,
+                self.beat_snap_checkbox,
+                self.frame_snap_checkbox,
+            ),
+            (self.undo_button, self.redo_button),
+            (
+                self.ripple_edit_checkbox,
+                self.roll_edit_checkbox,
+                self.ripple_delete_button,
+                self.track_lock_button,
+            ),
+        )
 
     @staticmethod
     def _history_snapshot_size(snapshot: dict) -> int:
@@ -1370,6 +1405,7 @@ class TimelineEditorWidget(QWidget):
         blockers = [QSignalBlocker(control) for control in controls]
         for control in controls:
             control.setEnabled(enabled)
+        self.audio_controls_widget.setVisible(bool(enabled))
         if clip is None:
             self.volume_spinbox.setValue(100.0)
             self.fade_in_spinbox.setMaximum(600.0)
@@ -1397,6 +1433,7 @@ class TimelineEditorWidget(QWidget):
         blockers = [QSignalBlocker(control) for control in controls]
         for control in controls:
             control.setEnabled(enabled)
+        self.character_controls_widget.setVisible(bool(enabled))
         if clip is None:
             self.auto_character_position_checkbox.setChecked(True)
             self.position_x_spinbox.setValue(50.0)
@@ -1474,6 +1511,7 @@ class TimelineEditorWidget(QWidget):
 
         property_name = self.keyframe_property_combo.currentData() or "volume"
         editable = bool(enabled and in_clip and properties)
+        self.keyframe_controls_widget.setVisible(bool(enabled and properties))
         blockers = [
             QSignalBlocker(self.keyframe_value_spinbox),
             QSignalBlocker(self.keyframe_interpolation_combo),

@@ -425,6 +425,50 @@ QLabel#timelineMeta {
     color: #a7afb9;
     padding: 1px 4px;
 }
+QToolBar#projectToolbar {
+    background: #1d2228;
+    border-bottom: 1px solid #30363e;
+    spacing: 6px;
+    padding: 4px 8px;
+}
+QToolBar#editToolbar {
+    background: #20252b;
+    border-bottom: 1px solid #3a424b;
+    spacing: 3px;
+    padding: 3px 7px;
+}
+QToolBar#editToolbar QPushButton {
+    border-radius: 4px;
+    padding: 3px 8px;
+    min-height: 17px;
+}
+QToolBar#editToolbar QCheckBox {
+    spacing: 4px;
+    padding: 2px 3px;
+}
+QWidget#timelineAudioControls,
+QWidget#timelineKeyframeControls,
+QWidget#timelineCharacterControls {
+    background: #22272d;
+    border: 1px solid #343b44;
+    border-radius: 4px;
+    padding: 3px 6px;
+}
+QLabel#workspaceStatus {
+    color: #86cfc2;
+    font-weight: 600;
+    padding: 2px 6px;
+}
+QLabel#workspaceStatus[dirty="true"] {
+    color: #e6bd77;
+}
+QLabel#playheadStatus {
+    color: #d3dae2;
+    font-family: "Consolas", "Menlo", monospace;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-left: 1px solid #3a424b;
+}
 QMainWindow::separator {
     background: #30363e;
     width: 1px;

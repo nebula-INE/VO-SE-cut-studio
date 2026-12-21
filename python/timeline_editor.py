@@ -454,12 +454,10 @@ class TimelineCanvas(QWidget):
 
         clip, rect = self._clip_at(x, y)
         if clip is None or rect is None:
-            self.playhead_seconds = max(
-                0.0,
-                self._snap_time((x - self.LABEL_WIDTH) / self.pixels_per_second),
-            )
-            self.playhead_changed.emit(self.playhead_seconds)
             if y >= self.RULER_HEIGHT:
+                # An empty-track press is only a potential marquee gesture.
+                # Defer seeking until release confirms it was a click, so a
+                # drag cannot disturb preview playback or timeline audio.
                 modifiers = event.modifiers()
                 self._marquee_additive = bool(
                     modifiers & (
@@ -475,6 +473,11 @@ class TimelineCanvas(QWidget):
                 self._marquee_moved = False
                 self._drag_mode = "marquee"
             else:
+                self.playhead_seconds = max(
+                    0.0,
+                    self._snap_time((x - self.LABEL_WIDTH) / self.pixels_per_second),
+                )
+                self.playhead_changed.emit(self.playhead_seconds)
                 self._set_selection(set(), None)
                 self._drag_mode = None
             self.update()
@@ -719,9 +722,16 @@ class TimelineCanvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
         if self._drag_mode == "marquee":
-            if not self._marquee_moved and not self._marquee_additive:
-                self._set_selection(set(), None)
-                self._selection_anchor_clip_id = None
+            if not self._marquee_moved and self._marquee_origin is not None:
+                origin_x, _ = self._marquee_origin
+                self.playhead_seconds = max(
+                    0.0,
+                    self._snap_time((origin_x - self.LABEL_WIDTH) / self.pixels_per_second),
+                )
+                self.playhead_changed.emit(self.playhead_seconds)
+                if not self._marquee_additive:
+                    self._set_selection(set(), None)
+                    self._selection_anchor_clip_id = None
             self._marquee_origin = None
             self._marquee_rect = None
             self._marquee_base_selection.clear()

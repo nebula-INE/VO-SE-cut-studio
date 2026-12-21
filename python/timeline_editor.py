@@ -752,13 +752,28 @@ class TimelineCanvas(QWidget):
             return
         if self._drag_mode == "move":
             # Mouse releases may carry a newer position than the last move
-            # event. Re-evaluate and apply that exact position before commit.
-            try:
-                self._update_move_drag(
-                    float(event.position().x()), float(event.position().y())
+            # event. Apply it when the gesture actually changed the drag target;
+            # a plain click must not turn an auto-generated clip into an edit.
+            release_x = float(event.position().x())
+            release_y = float(event.position().y())
+            release_track = self._track_at_y(release_y)
+            origin_track_id = self._originals_track_id()
+            release_delta = (
+                release_x - self._drag_origin_x
+            ) / self.pixels_per_second
+            has_release_movement = (
+                self._drag_changed
+                or abs(release_delta) > 1e-9
+                or (
+                    release_track is not None
+                    and release_track.id != origin_track_id
                 )
-            except (TimelineError, ValueError):
-                pass
+            )
+            if has_release_movement:
+                try:
+                    self._update_move_drag(release_x, release_y)
+                except (TimelineError, ValueError):
+                    pass
         if (
             self._drag_mode == "move"
             and self._drop_target_track_id is not None

@@ -567,6 +567,52 @@ class TimelineCanvas(QWidget):
             self._drag_mode = "move"
         self._drag_changed = False
 
+    def _update_move_drag(self, x: float, y: float) -> None:
+        """Apply the latest move-drag position, including its drop target."""
+        if self._drag_clip_id is None:
+            return
+        delta = (x - self._drag_origin_x) / self.pixels_per_second
+        target_track = self._track_at_y(y)
+        self._drop_target_track_id = target_track.id if target_track is not None else None
+        self._drop_target_valid = self._can_drop_on_track(target_track)
+        self.update()
+        if not self._drop_target_valid:
+            raise TimelineError("移動先トラックがロックされているか、クリップの種類に対応していません")
+
+        snapped_start = self._snap_time(
+            self._original_start + delta,
+            exclude_clip_ids=set(self._drag_originals),
+        )
+        snapped_delta = snapped_start - self._original_start
+        row_delta = 0
+        if target_track is not None:
+            origin_track_id = self._originals_track_id()
+            origin_track = self.model.get_track(origin_track_id or "")
+            if origin_track is not None:
+                row_delta = (
+                    self.model.tracks.index(target_track)
+                    - self.model.tracks.index(origin_track)
+                )
+        moves = {}
+        for selected_id, original in self._drag_originals.items():
+            destination_track_id = original["track_id"]
+            if row_delta:
+                origin = self.model.get_track(destination_track_id)
+                if origin is None:
+                    raise TimelineError("Source track no longer exists")
+                destination_index = self.model.tracks.index(origin) + row_delta
+                if not 0 <= destination_index < len(self.model.tracks):
+                    raise TimelineError("移動先に対応するトラックがありません")
+                destination_track_id = self.model.tracks[destination_index].id
+            moves[selected_id] = (
+                max(0.0, original["start"] + snapped_delta),
+                destination_track_id,
+            )
+        self.model.move_clips(moves)
+        active_clip = self.model.get_clip(self._drag_clip_id)
+        if active_clip is not None:
+            self.selected_track_id = active_clip.track_id
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if not (event.buttons() & Qt.MouseButton.LeftButton):
             return
@@ -647,45 +693,9 @@ class TimelineCanvas(QWidget):
                     for selected_id, original in self._drag_originals.items()
                 })
             elif self._drag_mode == "move":
-                target_track = self._track_at_y(float(event.position().y()))
-                self._drop_target_track_id = target_track.id if target_track is not None else None
-                self._drop_target_valid = self._can_drop_on_track(target_track)
-                self.update()
-                if not self._drop_target_valid:
-                    raise TimelineError("移動先トラックがロックされているか、クリップの種類に対応していません")
-                snapped_start = self._snap_time(
-                    self._original_start + delta,
-                    exclude_clip_ids=set(self._drag_originals),
+                self._update_move_drag(
+                    float(event.position().x()), float(event.position().y())
                 )
-                snapped_delta = snapped_start - self._original_start
-                row_delta = 0
-                if target_track is not None:
-                    origin_track_id = self._originals_track_id()
-                    origin_track = self.model.get_track(origin_track_id or "")
-                    if origin_track is not None:
-                        row_delta = (
-                            self.model.tracks.index(target_track)
-                            - self.model.tracks.index(origin_track)
-                        )
-                moves = {}
-                for selected_id, original in self._drag_originals.items():
-                    destination_track_id = original["track_id"]
-                    if row_delta:
-                        origin = self.model.get_track(destination_track_id)
-                        if origin is None:
-                            raise TimelineError("Source track no longer exists")
-                        destination_index = self.model.tracks.index(origin) + row_delta
-                        if not 0 <= destination_index < len(self.model.tracks):
-                            raise TimelineError("移動先に対応するトラックがありません")
-                        destination_track_id = self.model.tracks[destination_index].id
-                    moves[selected_id] = (
-                        max(0.0, original["start"] + snapped_delta),
-                        destination_track_id,
-                    )
-                self.model.move_clips(moves)
-                active_clip = self.model.get_clip(self._drag_clip_id)
-                if active_clip is not None:
-                    self.selected_track_id = active_clip.track_id
             elif self._drag_mode == "trim_right":
                 snapped_end = self._snap_time(
                     self._original_start + self._original_duration + delta,
@@ -740,6 +750,15 @@ class TimelineCanvas(QWidget):
             self._drag_clip_id = None
             self.update()
             return
+        if self._drag_mode == "move":
+            # Mouse releases may carry a newer position than the last move
+            # event. Re-evaluate and apply that exact position before commit.
+            try:
+                self._update_move_drag(
+                    float(event.position().x()), float(event.position().y())
+                )
+            except (TimelineError, ValueError):
+                pass
         if (
             self._drag_mode == "move"
             and self._drop_target_track_id is not None

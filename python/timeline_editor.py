@@ -79,6 +79,11 @@ class TimelineCanvas(QWidget):
         self._drag_changed = False
         self._drop_target_track_id: str | None = None
         self._drop_target_valid = True
+        self._marquee_origin: tuple[float, float] | None = None
+        self._marquee_rect: QRectF | None = None
+        self._marquee_base_selection: set[str] = set()
+        self._marquee_additive = False
+        self._marquee_moved = False
         self.beat_grid: dict[str, float | int] | None = None
         self.snap_to_beats = False
         self.frame_snap_enabled = True
@@ -111,6 +116,11 @@ class TimelineCanvas(QWidget):
         self._roll_applied_delta = 0.0
         self._drop_target_track_id = None
         self._drop_target_valid = True
+        self._marquee_origin = None
+        self._marquee_rect = None
+        self._marquee_base_selection.clear()
+        self._marquee_additive = False
+        self._marquee_moved = False
         self.playhead_seconds = 0.0
         self.refresh()
 
@@ -416,6 +426,12 @@ class TimelineCanvas(QWidget):
                     int(round(marker_x)) - 4, int(round(marker_y)) - 4, 8, 8
                 )
 
+        if self._marquee_rect is not None:
+            painter.setBrush(QColor(54, 145, 205, 55))
+            painter.setPen(QPen(QColor(131, 214, 255, 220), 1, Qt.PenStyle.DashLine))
+            painter.drawRect(self._marquee_rect)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
         playhead_x = self.LABEL_WIDTH + self.playhead_seconds * self.pixels_per_second
         painter.setPen(QPen(QColor("#ff997f"), 2))
         painter.drawLine(playhead_x, 0, playhead_x, self.height())
@@ -438,13 +454,32 @@ class TimelineCanvas(QWidget):
 
         clip, rect = self._clip_at(x, y)
         if clip is None or rect is None:
-            self.playhead_seconds = max(
-                0.0,
-                self._snap_time((x - self.LABEL_WIDTH) / self.pixels_per_second),
-            )
-            self.playhead_changed.emit(self.playhead_seconds)
-            self._set_selection(set(), None)
-            self._drag_mode = None
+            if y >= self.RULER_HEIGHT:
+                # An empty-track press is only a potential marquee gesture.
+                # Defer seeking until release confirms it was a click, so a
+                # drag cannot disturb preview playback or timeline audio.
+                modifiers = event.modifiers()
+                self._marquee_additive = bool(
+                    modifiers & (
+                        Qt.KeyboardModifier.ControlModifier
+                        | Qt.KeyboardModifier.MetaModifier
+                    )
+                )
+                self._marquee_base_selection = (
+                    set(self.selected_clip_ids) if self._marquee_additive else set()
+                )
+                self._marquee_origin = (x, y)
+                self._marquee_rect = QRectF(x, y, 0.0, 0.0)
+                self._marquee_moved = False
+                self._drag_mode = "marquee"
+            else:
+                self.playhead_seconds = max(
+                    0.0,
+                    self._snap_time((x - self.LABEL_WIDTH) / self.pixels_per_second),
+                )
+                self.playhead_changed.emit(self.playhead_seconds)
+                self._set_selection(set(), None)
+                self._drag_mode = None
             self.update()
             return
 
@@ -535,6 +570,44 @@ class TimelineCanvas(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if not (event.buttons() & Qt.MouseButton.LeftButton):
+            return
+        if self._drag_mode == "marquee":
+            if self._marquee_origin is None:
+                return
+            origin_x, origin_y = self._marquee_origin
+            current_x = float(event.position().x())
+            current_y = float(event.position().y())
+            self._marquee_rect = QRectF(
+                origin_x,
+                origin_y,
+                current_x - origin_x,
+                current_y - origin_y,
+            ).normalized()
+            if (
+                self._marquee_rect.width() >= 3.0
+                or self._marquee_rect.height() >= 3.0
+            ):
+                self._marquee_moved = True
+            if self._marquee_moved:
+                selected_ids = set(self._marquee_base_selection)
+                for candidate in self.model.clips:
+                    candidate_rect = self._clip_rect(candidate)
+                    if (
+                        candidate_rect is not None
+                        and self._marquee_rect.intersects(candidate_rect)
+                    ):
+                        selected_ids.add(candidate.id)
+                active_id = next(
+                    (
+                        candidate.id
+                        for candidate in reversed(self.model.clips)
+                        if candidate.id in selected_ids
+                    ),
+                    None,
+                )
+                self._set_selection(selected_ids, active_id)
+                self._selection_anchor_clip_id = active_id
+            self.update()
             return
         if self._drag_mode is None or self._drag_clip_id is None:
             return
@@ -647,6 +720,26 @@ class TimelineCanvas(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._drag_mode == "marquee":
+            if not self._marquee_moved and self._marquee_origin is not None:
+                origin_x, _ = self._marquee_origin
+                self.playhead_seconds = max(
+                    0.0,
+                    self._snap_time((origin_x - self.LABEL_WIDTH) / self.pixels_per_second),
+                )
+                self.playhead_changed.emit(self.playhead_seconds)
+                if not self._marquee_additive:
+                    self._set_selection(set(), None)
+                    self._selection_anchor_clip_id = None
+            self._marquee_origin = None
+            self._marquee_rect = None
+            self._marquee_base_selection.clear()
+            self._marquee_additive = False
+            self._marquee_moved = False
+            self._drag_mode = None
+            self._drag_clip_id = None
+            self.update()
             return
         if self._drag_changed:
             self.changed.emit()

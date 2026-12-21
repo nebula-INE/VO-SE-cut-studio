@@ -4,6 +4,7 @@
 
 - Clip moves and trims snap to the project frame rate by default. Beat-grid snapping takes priority when enabled, followed by magnetic alignment to nearby playhead and clip edges.
 - Ctrl/Cmd-click toggles multi-selection; Shift-click selects a range on the same track. Ctrl/Cmd+A selects all clips.
+- Drag from empty space in the timeline to draw a selection marquee across tracks. Release to select every intersecting clip; Ctrl/Cmd-drag adds the marquee result to the current selection. A simple click on empty timeline space still seeks the playhead and clears selection.
 - Selected clips move together horizontally and vertically. Dragging to a different track applies the same row offset to the full selection. The target row is highlighted green when every destination is valid and red when a locked or incompatible track blocks the drop.
 - A group is a persistent editing unit stored with its clips. Clicking any member selects the whole group; Ctrl/Cmd-click adds or removes the whole group. Group members can span compatible tracks and move together.
 - Use 複製 or Ctrl+D to duplicate the selection. Selecting one member duplicates its complete group, preserving source in-points, gain, fades, and character transforms.

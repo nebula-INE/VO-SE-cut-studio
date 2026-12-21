@@ -896,6 +896,25 @@ def test_editor_cut_group_paste_and_undo_redo(qapp):
 
 
 
+def test_editor_rejects_paste_when_clipboard_asset_was_removed(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    clip = model.add_clip(track.id, "video", "scene", 1.0, asset_id="removed-scene")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._select_clip_with_modifiers(clip, Qt.KeyboardModifier.NoModifier)
+    editor.copy_selected()
+    editor.canvas._set_selection(set(), None)
+    editor.canvas.playhead_seconds = 5.0
+    editor.set_clip_asset_validator(lambda asset_id: asset_id != "removed-scene")
+
+    editor.paste_selected()
+
+    assert editor.model.clips == [clip]
+    assert "素材がプロジェクトから削除" in editor.status_label.text()
+    editor.close()
+    editor.deleteLater()
+
+
 def test_editor_clears_timeline_clipboard_when_switching_projects(qapp):
     model = TimelineModel.create_default()
     track = next(item for item in model.tracks if item.kind == "video")

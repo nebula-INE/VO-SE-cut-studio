@@ -797,3 +797,96 @@ def test_beat_grid_snap_keeps_grid_when_no_magnetic_target_is_nearby(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+def test_paste_clips_preserves_relative_offsets_groups_and_clip_properties():
+    model = TimelineModel.create_default(frame_rate=30.0)
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(
+        video.id, "video", "scene", 2.0, start=2.0, source_in=0.5,
+        asset_id="scene",
+    )
+    first.keyframes = [{
+        "property": "opacity", "time": 0.5, "value": 0.7, "interpolation": "linear",
+    }]
+    second = model.add_clip(
+        audio.id, "audio", "music", 3.0, start=4.5, source_in=1.0,
+        asset_id="music", volume=0.65, fade_in=0.2, fade_out=0.6,
+    )
+    model.group_clips({first.id, second.id})
+    clipboard = [clip.to_dict() for clip in (first, second)]
+
+    pasted = model.paste_clips(clipboard, 9.0)
+
+    assert len(pasted) == 2
+    copies = {clip.kind: clip for clip in pasted}
+    assert copies["video"].id != first.id
+    assert copies["audio"].id != second.id
+    assert copies["video"].start == pytest.approx(9.0)
+    assert copies["audio"].start == pytest.approx(11.5)
+    assert copies["video"].source_in == pytest.approx(0.5)
+    assert copies["audio"].volume == pytest.approx(0.65)
+    assert copies["audio"].fade_in == pytest.approx(0.2)
+    assert copies["audio"].fade_out == pytest.approx(0.6)
+    assert copies["video"].keyframes == first.keyframes
+    assert copies["video"].group_id == copies["audio"].group_id
+    assert copies["video"].group_id != first.group_id
+    assert copies["video"].auto_generated is False
+
+
+def test_paste_clips_is_atomic_when_any_destination_track_is_locked():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "scene", 1.0, asset_id="scene")
+    second = model.add_clip(audio.id, "audio", "voice", 1.0, asset_id="voice")
+    clipboard = [first.to_dict(), second.to_dict()]
+    audio.locked = True
+    before = model.to_dict()
+
+    with pytest.raises(TimelineError, match="Track is locked"):
+        model.paste_clips(clipboard, 5.0)
+
+    assert model.to_dict() == before
+
+
+def test_editor_cut_group_paste_and_undo_redo(qapp):
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "scene", 1.0, start=1.0, asset_id="scene")
+    second = model.add_clip(audio.id, "audio", "voice", 1.0, start=3.0, asset_id="voice")
+    model.group_clips({first.id, second.id})
+    editor = TimelineEditorWidget(model)
+
+    editor.canvas._select_clip_with_modifiers(first, Qt.KeyboardModifier.NoModifier)
+    assert editor.cut_button.isEnabled()
+    editor.cut_selected()
+    assert editor.model.clips == []
+    assert editor.paste_button.isEnabled()
+
+    editor.undo()
+    assert len(editor.model.clips) == 2
+    restored_first = editor.model.get_clip(first.id)
+    assert restored_first is not None
+    editor.canvas._select_clip_with_modifiers(
+        restored_first, Qt.KeyboardModifier.NoModifier
+    )
+    editor.copy_selected()
+    editor.canvas.playhead_seconds = 7.0
+    editor.paste_selected()
+
+    pasted = [clip for clip in editor.model.clips if clip.id not in {first.id, second.id}]
+    assert len(pasted) == 2
+    pasted_by_kind = {clip.kind: clip for clip in pasted}
+    assert pasted_by_kind["video"].start == pytest.approx(7.0)
+    assert pasted_by_kind["audio"].start == pytest.approx(9.0)
+    assert pasted_by_kind["video"].group_id == pasted_by_kind["audio"].group_id
+    editor.undo()
+    assert len(editor.model.clips) == 2
+    editor.redo()
+    assert len(editor.model.clips) == 4
+
+    editor.close()
+    editor.deleteLater()

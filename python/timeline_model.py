@@ -830,6 +830,62 @@ class TimelineModel:
         self.clips.extend(duplicated)
         return duplicated
 
+    def paste_clips(
+        self,
+        clip_snapshots: list[dict[str, Any]],
+        start_seconds: float,
+    ) -> list[TimelineClip]:
+        """Paste copied clip snapshots at a timeline position, preserving relative offsets.
+
+        Validation is completed before the model is changed, so a locked or
+        incompatible destination cannot leave a partially pasted selection.
+        """
+        if not isinstance(clip_snapshots, list):
+            raise TimelineError("Clipboard clips must be an array")
+        if not clip_snapshots:
+            return []
+        target_start = _number(start_seconds, "paste start")
+        if target_start < 0.0:
+            raise TimelineError("Paste start cannot be negative")
+
+        sources = [TimelineClip.from_dict(item) for item in clip_snapshots]
+        for clip in sources:
+            track = self.get_track(clip.track_id)
+            if track is None:
+                raise TimelineError(f"Clip references an unknown track: {clip.track_id}")
+            if track.locked:
+                raise TimelineError(f"Track is locked: {track.name}")
+            if clip.kind not in TRACK_CLIP_KINDS[track.kind]:
+                raise TimelineError(
+                    f"Clip kind {clip.kind} is not supported on {track.kind} tracks"
+                )
+
+        origin = min(clip.start for clip in sources)
+        pasted_groups: dict[str, str] = {}
+        pasted = []
+        for clip in sources:
+            group_id = None
+            if clip.group_id is not None:
+                group_id = pasted_groups.setdefault(clip.group_id, uuid.uuid4().hex)
+            pasted.append(replace(
+                clip,
+                id=uuid.uuid4().hex,
+                name=f"{clip.name} コピー",
+                start=_number(target_start + clip.start - origin, "pasted clip start"),
+                group_id=group_id,
+                keyframes=[dict(item) for item in clip.keyframes],
+                auto_generated=False,
+            ))
+
+        original_clips = self.clips
+        self.clips = [*self.clips, *pasted]
+        try:
+            self._validate()
+        except Exception:
+            self.clips = original_clips
+            raise
+        return pasted
+
     def move_clip(
         self,
         clip_id: str,

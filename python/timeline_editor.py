@@ -976,6 +976,7 @@ class TimelineEditorWidget(QWidget):
         super().__init__()
         self.model = model or TimelineModel.create_default()
         self.external_toolbar = bool(external_toolbar)
+        self._clip_clipboard: list[dict] = []
         self.beat_grid_config: dict[str, float | int | bool] | None = None
         self._undo_history: list[dict] = []
         self._redo_history: list[dict] = []
@@ -998,11 +999,20 @@ class TimelineEditorWidget(QWidget):
         self.add_clip_button.setProperty("primary", True)
         self.add_track_button = QPushButton("＋ トラック")
         self.split_button = QPushButton("分割")
+        self.cut_button = QPushButton("切り取り")
+        self.copy_button = QPushButton("コピー")
+        self.paste_button = QPushButton("貼り付け")
         self.duplicate_button = QPushButton("複製")
         self.group_button = QPushButton("グループ化")
         self.ungroup_button = QPushButton("グループ解除")
-        for control in (self.duplicate_button, self.group_button, self.ungroup_button):
+        for control in (
+            self.cut_button, self.copy_button, self.paste_button,
+            self.duplicate_button, self.group_button, self.ungroup_button,
+        ):
             control.setEnabled(False)
+        self.cut_button.setToolTip("選択クリップ（グループは全体）を切り取り、貼り付け用に保持します")
+        self.copy_button.setToolTip("選択クリップ（グループは全体）をコピーします")
+        self.paste_button.setToolTip("コピーしたクリップを再生ヘッド位置に貼り付けます")
         self.duplicate_button.setToolTip("選択クリップ（グループは全体）を直後に複製します")
         self.group_button.setToolTip("複数選択したクリップを1つのグループとして扱います")
         self.ungroup_button.setToolTip("選択したグループを解除します")
@@ -1216,17 +1226,27 @@ class TimelineEditorWidget(QWidget):
         self.undo_shortcut = QShortcut(QKeySequence.StandardKey.Undo, self)
         self.redo_shortcut = QShortcut(QKeySequence.StandardKey.Redo, self)
         self.redo_alternate_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self.cut_shortcut = QShortcut(QKeySequence.StandardKey.Cut, self)
+        self.copy_shortcut = QShortcut(QKeySequence.StandardKey.Copy, self)
+        self.paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
         self.duplicate_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
         self.group_shortcut = QShortcut(QKeySequence("Ctrl+G"), self)
         self.ungroup_shortcut = QShortcut(QKeySequence("Ctrl+Shift+G"), self)
         for shortcut in (
             self.undo_shortcut, self.redo_shortcut, self.redo_alternate_shortcut,
+            self.cut_shortcut, self.copy_shortcut, self.paste_shortcut,
             self.duplicate_shortcut, self.group_shortcut, self.ungroup_shortcut,
         ):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.undo_shortcut.activated.connect(self.undo)
         self.redo_shortcut.activated.connect(self.redo)
         self.redo_alternate_shortcut.activated.connect(self.redo)
+        self.cut_shortcut.activated.connect(self.cut_selected)
+        self.copy_shortcut.activated.connect(self.copy_selected)
+        self.paste_shortcut.activated.connect(self.paste_selected)
+        self.cut_button.clicked.connect(self.cut_selected)
+        self.copy_button.clicked.connect(self.copy_selected)
+        self.paste_button.clicked.connect(self.paste_selected)
         self.duplicate_shortcut.activated.connect(self.duplicate_selected)
         self.group_shortcut.activated.connect(self.group_selected)
         self.ungroup_shortcut.activated.connect(self.ungroup_selected)
@@ -1265,6 +1285,9 @@ class TimelineEditorWidget(QWidget):
             (self.add_clip_button, self.add_track_button),
             (
                 self.split_button,
+                self.cut_button,
+                self.copy_button,
+                self.paste_button,
                 self.duplicate_button,
                 self.group_button,
                 self.ungroup_button,
@@ -1489,6 +1512,9 @@ class TimelineEditorWidget(QWidget):
         clip = self.model.get_clip(clip_id) if clip_id else None
         self._sync_track_lock_button()
         if not selected or clip is None:
+            self.cut_button.setEnabled(False)
+            self.copy_button.setEnabled(False)
+            self.paste_button.setEnabled(bool(self._clip_clipboard))
             self.duplicate_button.setEnabled(False)
             self.group_button.setEnabled(False)
             self.ungroup_button.setEnabled(False)
@@ -1507,6 +1533,9 @@ class TimelineEditorWidget(QWidget):
             and not track.locked
         ]
         editable_selection = len(unlocked) == len(selected)
+        self.cut_button.setEnabled(editable_selection)
+        self.copy_button.setEnabled(True)
+        self.paste_button.setEnabled(bool(self._clip_clipboard))
         self.duplicate_button.setEnabled(editable_selection)
         self.group_button.setEnabled(editable_selection and len(selected) >= 2)
         self.ungroup_button.setEnabled(
@@ -1885,6 +1914,74 @@ class TimelineEditorWidget(QWidget):
         if not selected_ids and self.selected_clip_id:
             selected_ids.add(self.selected_clip_id)
         return selected_ids
+
+    def copy_selected(self) -> None:
+        selected_ids = self._selected_clip_ids()
+        if not selected_ids:
+            self.status_label.setText("コピーするクリップを選択してください")
+            return
+        try:
+            selected_ids = self.model._expand_grouped_clip_ids(selected_ids)
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        self._clip_clipboard = [
+            clip.to_dict() for clip in self.model.clips if clip.id in selected_ids
+        ]
+        self.paste_button.setEnabled(bool(self._clip_clipboard))
+        self.status_label.setText(f"{len(self._clip_clipboard)}個のクリップをコピーしました")
+
+    def cut_selected(self) -> None:
+        selected_ids = self._selected_clip_ids()
+        if not selected_ids:
+            self.status_label.setText("切り取るクリップを選択してください")
+            return
+        try:
+            selected_ids = self.model._expand_grouped_clip_ids(selected_ids)
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        selected = [clip for clip in self.model.clips if clip.id in selected_ids]
+        if not selected:
+            self.status_label.setText("切り取るクリップがありません")
+            return
+        for clip in selected:
+            track = self.model.get_track(clip.track_id)
+            if track is None or track.locked:
+                self.status_label.setText(
+                    "ロックされたトラックを含むため、切り取りを中止しました"
+                )
+                return
+
+        self._clip_clipboard = [clip.to_dict() for clip in selected]
+        for clip in selected:
+            self.model.remove_clip(clip.id)
+        self.canvas._set_selection(set(), None)
+        self.refresh()
+        self.changed.emit()
+        self.paste_button.setEnabled(bool(self._clip_clipboard))
+        self.status_label.setText(f"{len(selected)}個のクリップを切り取りました")
+
+    def paste_selected(self) -> None:
+        if not self._clip_clipboard:
+            self.status_label.setText("貼り付けるクリップがありません")
+            return
+        try:
+            pasted = self.model.paste_clips(
+                self._clip_clipboard, self.canvas.playhead_seconds
+            )
+        except TimelineError as exc:
+            self.status_label.setText(str(exc))
+            return
+        if not pasted:
+            return
+        pasted_ids = {clip.id for clip in pasted}
+        self.canvas._set_selection(pasted_ids, pasted[0].id)
+        self.refresh()
+        self.changed.emit()
+        self.status_label.setText(
+            f"{len(pasted)}個のクリップを再生ヘッド位置に貼り付けました"
+        )
 
     def duplicate_selected(self) -> None:
         selected_ids = self._selected_clip_ids()

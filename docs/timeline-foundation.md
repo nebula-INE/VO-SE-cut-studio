@@ -9,6 +9,7 @@
 - A group is a persistent editing unit stored with its clips. Clicking any member selects the whole group; Ctrl/Cmd-click adds or removes the whole group. Group members can span compatible tracks and move together.
 - Use 複製 or Ctrl+D to duplicate the selection. Selecting one member duplicates its complete group, preserving source in-points, gain, fades, and character transforms.
 - Use グループ化 or Ctrl+G to group at least two clips. Use グループ解除 or Ctrl+Shift+G to ungroup the selected group.
+- Use コピー / Ctrl+C to copy the selected clips and complete groups, 切り取り / Ctrl+X to remove an unlocked selection into the same in-app clipboard, and 貼り付け / Ctrl+V to paste at the playhead. Paste keeps every clip's relative timing, track, group membership, source in-point, fades, transforms, and keyframes; a locked or invalid destination rejects the entire paste.
 - Track rows can be selected from their headers and locked/unlocked from the timeline toolbar. Locked clips are preserved by multi-delete and cannot be moved, duplicated, grouped, or ungrouped.
 - Ripple delete closes selected time ranges on each affected track. The ripple-edit toggle also shifts following clips when a clip's right edge is trimmed.
 - Enable ロール編集 and drag the shared edge between adjacent clips to move the cut. The left clip gains or loses the same duration that the right clip loses or gains; the right clip's source out-point and the sequence end remain fixed. Frame, beat, playhead, and other clip-edge snapping continue to apply. The operation is undoable.

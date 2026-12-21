@@ -1834,6 +1834,7 @@ class TimelineEditorWidget(QWidget):
         self.canvas.refresh()
 
     def set_model(self, model: TimelineModel) -> None:
+        self._clip_clipboard.clear()
         self.model = model
         self.canvas.set_model(model)
         self._sync_track_lock_button()

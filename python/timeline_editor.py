@@ -977,6 +977,7 @@ class TimelineEditorWidget(QWidget):
         self.model = model or TimelineModel.create_default()
         self.external_toolbar = bool(external_toolbar)
         self._clip_clipboard: list[dict] = []
+        self._clip_asset_validator = None
         self.beat_grid_config: dict[str, float | int | bool] | None = None
         self._undo_history: list[dict] = []
         self._redo_history: list[dict] = []
@@ -1999,10 +2000,26 @@ class TimelineEditorWidget(QWidget):
         self.paste_button.setEnabled(bool(self._clip_clipboard))
         self.status_label.setText(f"{len(selected)}個のクリップを切り取りました")
 
+    def set_clip_asset_validator(self, validator) -> None:
+        """Set a project-aware check for asset references retained by the clipboard."""
+        self._clip_asset_validator = validator
+
     def paste_selected(self) -> None:
         if not self._clip_clipboard:
             self.status_label.setText("貼り付けるクリップがありません")
             return
+        if self._clip_asset_validator is not None:
+            missing_ids = sorted({
+                str(snapshot["asset_id"])
+                for snapshot in self._clip_clipboard
+                if snapshot.get("asset_id") is not None
+                and not self._clip_asset_validator(str(snapshot["asset_id"]))
+            })
+            if missing_ids:
+                self.status_label.setText(
+                    "素材がプロジェクトから削除されているため、貼り付けを中止しました"
+                )
+                return
         try:
             pasted = self.model.paste_clips(
                 self._clip_clipboard, self.canvas.playhead_seconds

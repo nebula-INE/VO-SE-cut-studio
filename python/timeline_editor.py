@@ -1226,18 +1226,21 @@ class TimelineEditorWidget(QWidget):
         self.undo_shortcut = QShortcut(QKeySequence.StandardKey.Undo, self)
         self.redo_shortcut = QShortcut(QKeySequence.StandardKey.Redo, self)
         self.redo_alternate_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
-        self.cut_shortcut = QShortcut(QKeySequence.StandardKey.Cut, self)
-        self.copy_shortcut = QShortcut(QKeySequence.StandardKey.Copy, self)
-        self.paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
+        # Keep standard clipboard shortcuts scoped to the timeline canvas so
+        # Ctrl/Cmd+C/X/V continue to work normally inside inspector text fields.
+        self.cut_shortcut = QShortcut(QKeySequence.StandardKey.Cut, self.canvas)
+        self.copy_shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.canvas)
+        self.paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self.canvas)
         self.duplicate_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
         self.group_shortcut = QShortcut(QKeySequence("Ctrl+G"), self)
         self.ungroup_shortcut = QShortcut(QKeySequence("Ctrl+Shift+G"), self)
         for shortcut in (
             self.undo_shortcut, self.redo_shortcut, self.redo_alternate_shortcut,
-            self.cut_shortcut, self.copy_shortcut, self.paste_shortcut,
             self.duplicate_shortcut, self.group_shortcut, self.ungroup_shortcut,
         ):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        for shortcut in (self.cut_shortcut, self.copy_shortcut, self.paste_shortcut):
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.undo_shortcut.activated.connect(self.undo)
         self.redo_shortcut.activated.connect(self.redo)
         self.redo_alternate_shortcut.activated.connect(self.redo)

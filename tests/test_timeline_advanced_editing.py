@@ -890,3 +890,23 @@ def test_editor_cut_group_paste_and_undo_redo(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+
+def test_editor_clears_timeline_clipboard_when_switching_projects(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    clip = model.add_clip(track.id, "video", "scene", 1.0, asset_id="scene")
+    editor = TimelineEditorWidget(model)
+    editor.canvas._select_clip_with_modifiers(clip, Qt.KeyboardModifier.NoModifier)
+
+    editor.copy_selected()
+    assert editor.paste_button.isEnabled()
+    assert editor._clip_clipboard
+
+    editor.set_model(TimelineModel.create_default())
+
+    assert editor._clip_clipboard == []
+    assert not editor.paste_button.isEnabled()
+    editor.close()
+    editor.deleteLater()

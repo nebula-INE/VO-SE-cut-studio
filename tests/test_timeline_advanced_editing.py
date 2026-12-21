@@ -365,6 +365,41 @@ def test_ctrl_dragging_empty_timeline_adds_to_existing_selection(qapp):
     editor.deleteLater()
 
 
+def test_click_empty_timeline_seeks_and_clears_selection(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    clip = model.add_clip(
+        track.id, "video", "scene", 1.0, start=0.0, asset_id="scene"
+    )
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 500)
+    editor.canvas._set_selection({clip.id}, clip.id)
+
+    x = editor.canvas.LABEL_WIDTH + 6.0 * editor.canvas.pixels_per_second
+    row = model.tracks.index(track)
+    y = (
+        editor.canvas.RULER_HEIGHT
+        + row * editor.canvas.ROW_HEIGHT
+        + editor.canvas.ROW_HEIGHT / 2
+    )
+    editor.canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        x, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+    ))
+    editor.canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        x, y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+    ))
+
+    assert editor.canvas.playhead_seconds == pytest.approx(6.0)
+    assert editor.canvas.selected_clip_ids == set()
+    assert editor.canvas._marquee_rect is None
+    editor.close()
+    editor.deleteLater()
+
+
 def test_ctrl_click_adds_or_removes_an_entire_clip_group(qapp):
     model = TimelineModel.create_default()
     video = next(track for track in model.tracks if track.kind == "video")

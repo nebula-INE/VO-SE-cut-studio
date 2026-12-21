@@ -116,6 +116,11 @@ class TimelineCanvas(QWidget):
         self._roll_applied_delta = 0.0
         self._drop_target_track_id = None
         self._drop_target_valid = True
+        self._marquee_origin = None
+        self._marquee_rect = None
+        self._marquee_base_selection.clear()
+        self._marquee_additive = False
+        self._marquee_moved = False
         self.playhead_seconds = 0.0
         self.refresh()
 
@@ -598,6 +603,7 @@ class TimelineCanvas(QWidget):
                     None,
                 )
                 self._set_selection(selected_ids, active_id)
+                self._selection_anchor_clip_id = active_id
             self.update()
             return
         if self._drag_mode is None or self._drag_clip_id is None:
@@ -715,6 +721,7 @@ class TimelineCanvas(QWidget):
         if self._drag_mode == "marquee":
             if not self._marquee_moved and not self._marquee_additive:
                 self._set_selection(set(), None)
+                self._selection_anchor_clip_id = None
             self._marquee_origin = None
             self._marquee_rect = None
             self._marquee_base_selection.clear()

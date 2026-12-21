@@ -262,6 +262,109 @@ def test_multi_select_drag_drop_moves_all_clips_by_same_track_offset(qapp):
 
 
 
+def test_dragging_empty_timeline_marquee_selects_clips_across_tracks(qapp):
+    model = TimelineModel.create_default()
+    video_track = next(track for track in model.tracks if track.kind == "video")
+    audio_track = next(track for track in model.tracks if track.kind == "audio")
+    video_clip = model.add_clip(
+        video_track.id, "video", "scene", 1.0, start=2.0, asset_id="scene"
+    )
+    audio_clip = model.add_clip(
+        audio_track.id, "audio", "music", 1.0, start=4.0, asset_id="music"
+    )
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 700)
+
+    first_row = min(
+        model.tracks.index(video_track), model.tracks.index(audio_track)
+    )
+    last_row = max(
+        model.tracks.index(video_track), model.tracks.index(audio_track)
+    )
+    start_x = editor.canvas.LABEL_WIDTH + 0.5 * editor.canvas.pixels_per_second
+    end_x = editor.canvas.LABEL_WIDTH + 5.5 * editor.canvas.pixels_per_second
+    start_y = (
+        editor.canvas.RULER_HEIGHT
+        + first_row * editor.canvas.ROW_HEIGHT
+        + 2.0
+    )
+    end_y = (
+        editor.canvas.RULER_HEIGHT
+        + (last_row + 1) * editor.canvas.ROW_HEIGHT
+        - 2.0
+    )
+
+    editor.canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        start_x, start_y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+    ))
+    editor.canvas.mouseMoveEvent(_mouse_event(
+        QEvent.Type.MouseMove,
+        end_x, end_y,
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+    ))
+    assert editor.canvas.selected_clip_ids == {video_clip.id, audio_clip.id}
+    editor.canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        end_x, end_y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+    ))
+    assert editor.canvas._marquee_rect is None
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_ctrl_dragging_empty_timeline_adds_to_existing_selection(qapp):
+    model = TimelineModel.create_default()
+    track = next(item for item in model.tracks if item.kind == "video")
+    existing = model.add_clip(
+        track.id, "video", "existing", 0.5, start=0.0, asset_id="existing"
+    )
+    target = model.add_clip(
+        track.id, "video", "target", 1.0, start=3.0, asset_id="target"
+    )
+    editor = TimelineEditorWidget(model)
+    editor.canvas.resize(1500, 500)
+    editor.canvas._set_selection({existing.id}, existing.id)
+
+    row = model.tracks.index(track)
+    start_x = editor.canvas.LABEL_WIDTH + 1.0 * editor.canvas.pixels_per_second
+    end_x = editor.canvas.LABEL_WIDTH + 4.5 * editor.canvas.pixels_per_second
+    start_y = (
+        editor.canvas.RULER_HEIGHT
+        + row * editor.canvas.ROW_HEIGHT
+        + 2.0
+    )
+    end_y = (
+        editor.canvas.RULER_HEIGHT
+        + (row + 1) * editor.canvas.ROW_HEIGHT
+        - 2.0
+    )
+    control = Qt.KeyboardModifier.ControlModifier
+
+    editor.canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress,
+        start_x, start_y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, control,
+    ))
+    editor.canvas.mouseMoveEvent(_mouse_event(
+        QEvent.Type.MouseMove,
+        end_x, end_y,
+        Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, control,
+    ))
+    editor.canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease,
+        end_x, end_y,
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, control,
+    ))
+
+    assert editor.canvas.selected_clip_ids == {existing.id, target.id}
+    editor.close()
+    editor.deleteLater()
+
+
 def test_ctrl_click_adds_or_removes_an_entire_clip_group(qapp):
     model = TimelineModel.create_default()
     video = next(track for track in model.tracks if track.kind == "video")

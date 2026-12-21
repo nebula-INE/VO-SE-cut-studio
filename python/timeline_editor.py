@@ -174,9 +174,7 @@ class TimelineCanvas(QWidget):
             interval = 60.0 / bpm
             offset = float(self.beat_grid["offset_seconds"])
             value = offset + round((value - offset) / interval) * interval
-            # Beat-grid alignment has priority over magnetic clip-edge snapping.
-            return max(0.0, value)
-        if self.frame_snap_enabled:
+        elif self.frame_snap_enabled:
             frame_rate = max(1.0, float(self.model.frame_rate))
             value = round(value * frame_rate) / frame_rate
 

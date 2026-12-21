@@ -603,3 +603,41 @@ def test_roll_edit_drag_moves_adjacent_cut_and_is_undoable(qapp):
 
     editor.close()
     editor.deleteLater()
+
+
+def test_beat_grid_snap_still_magnetically_aligns_to_clip_edges(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    track = next(item for item in model.tracks if item.kind == "video")
+    reference = model.add_clip(
+        track.id, "video", "reference", 1.0, start=2.1, asset_id="reference"
+    )
+    editor = TimelineEditorWidget(model)
+    editor.canvas.set_beat_grid({
+        "bpm": 120.0,
+        "offset_seconds": 0.0,
+        "beats_per_bar": 4,
+        "snap_to_beats": True,
+    })
+
+    # 2.06s rounds to the 2.0s beat, but the nearby 2.1s clip edge
+    # is inside the magnetic capture radius and should take precedence.
+    assert editor.canvas._snap_time(2.06) == pytest.approx(reference.start)
+
+    editor.close()
+    editor.deleteLater()
+
+
+def test_beat_grid_snap_keeps_grid_when_no_magnetic_target_is_nearby(qapp):
+    model = TimelineModel.create_default(frame_rate=30.0)
+    editor = TimelineEditorWidget(model)
+    editor.canvas.set_beat_grid({
+        "bpm": 120.0,
+        "offset_seconds": 0.0,
+        "beats_per_bar": 4,
+        "snap_to_beats": True,
+    })
+
+    assert editor.canvas._snap_time(2.26) == pytest.approx(2.5)
+
+    editor.close()
+    editor.deleteLater()

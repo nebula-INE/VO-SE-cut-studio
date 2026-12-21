@@ -2,7 +2,7 @@
 
 ## Timeline editing foundation
 
-- Clip moves and trims snap to the project frame rate by default. Beat-grid snapping takes priority when enabled, followed by magnetic alignment to nearby playhead and clip edges.
+- Clip moves and trims snap to the project frame rate by default. Beat-grid snapping replaces frame quantization when enabled; nearby playhead and visible clip edges can then magnetically override that grid only inside the on-screen capture tolerance. This keeps beat alignment predictable without sacrificing precise joins.
 - Ctrl/Cmd-click toggles multi-selection; Shift-click selects a range on the same track. Ctrl/Cmd+A selects all clips.
 - Drag from empty space in the timeline to draw a selection marquee across tracks. Release to select every intersecting clip; Ctrl/Cmd-drag adds the marquee result to the current selection. A simple click on empty timeline space still seeks the playhead and clears selection.
 - Selected clips move together horizontally and vertically. Dragging to a different track applies the same row offset to the full selection. The target row is highlighted green when every destination is valid and red when a locked or incompatible track blocks the drop.

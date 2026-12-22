@@ -697,10 +697,16 @@ class TimelineModel:
     def move_clips(
         self, moves: dict[str, tuple[float, str | None]]
     ) -> list[TimelineClip]:
-        """Move several clips atomically, preserving state if any move is invalid."""
+        """Move clips atomically, expanding every touched persistent group.
+
+        A grouped move uses the same timeline delta and track-row offset for
+        every member. Callers may provide one member or the complete group;
+        conflicting per-member destinations are rejected before mutation.
+        """
         if not isinstance(moves, dict) or not moves:
             return []
-        validated: dict[str, tuple[TimelineClip, float, TimelineTrack]] = {}
+
+        requested: dict[str, tuple[float, TimelineTrack]] = {}
         for clip_id, destination in moves.items():
             clip = self.get_clip(clip_id)
             if clip is None:
@@ -713,6 +719,67 @@ class TimelineModel:
             source_track = self.get_track(clip.track_id)
             destination_track = self.get_track(destination[1] or clip.track_id)
             if source_track is None or destination_track is None:
+                raise TimelineError("Source or destination track does not exist")
+            requested[clip_id] = (start, destination_track)
+
+        planned = dict(requested)
+        track_indexes = {track.id: index for index, track in enumerate(self.tracks)}
+        touched_group_ids = {
+            clip.group_id
+            for clip_id in requested
+            if (clip := self.get_clip(clip_id)) is not None and clip.group_id is not None
+        }
+        for group_id in touched_group_ids:
+            members = [clip for clip in self.clips if clip.group_id == group_id]
+            requested_members = [clip for clip in members if clip.id in requested]
+            if not requested_members:
+                continue
+
+            reference = requested_members[0]
+            reference_start, reference_track = requested[reference.id]
+            reference_source = self.get_track(reference.track_id)
+            if reference_source is None:
+                raise TimelineError("Source or destination track does not exist")
+            time_delta = reference_start - reference.start
+            row_delta = (
+                track_indexes[reference_track.id] - track_indexes[reference_source.id]
+            )
+
+            for member in requested_members[1:]:
+                member_start, member_track = requested[member.id]
+                member_source = self.get_track(member.track_id)
+                if member_source is None:
+                    raise TimelineError("Source or destination track does not exist")
+                member_delta = member_start - member.start
+                member_row_delta = (
+                    track_indexes[member_track.id] - track_indexes[member_source.id]
+                )
+                if (
+                    not math.isclose(member_delta, time_delta, rel_tol=0.0, abs_tol=1e-9)
+                    or member_row_delta != row_delta
+                ):
+                    raise TimelineError("Grouped clips must move together with one offset")
+
+            for member in members:
+                source_index = track_indexes.get(member.track_id)
+                if source_index is None:
+                    raise TimelineError("Source or destination track does not exist")
+                destination_index = source_index + row_delta
+                if not 0 <= destination_index < len(self.tracks):
+                    raise TimelineError("Grouped clip move exceeds the available tracks")
+                destination_track = self.tracks[destination_index]
+                planned[member.id] = (
+                    _number(member.start + time_delta, "clip start"),
+                    destination_track,
+                )
+
+        validated: dict[str, tuple[TimelineClip, float, TimelineTrack]] = {}
+        for clip_id, (start, destination_track) in planned.items():
+            clip = self.get_clip(clip_id)
+            if clip is None:
+                raise TimelineError(f"Unknown timeline clip: {clip_id}")
+            source_track = self.get_track(clip.track_id)
+            if source_track is None:
                 raise TimelineError("Source or destination track does not exist")
             if source_track.locked or destination_track.locked:
                 raise TimelineError("Locked tracks cannot be moved")
@@ -903,11 +970,7 @@ class TimelineModel:
         destination_track = self.get_track(track_id or clip.track_id)
         if destination_track is None:
             raise TimelineError(f"Unknown timeline track: {track_id}")
-        if clip.kind not in TRACK_CLIP_KINDS[destination_track.kind]:
-            raise TimelineError("Clip cannot be moved to a track of a different kind")
-        clip.start = new_start
-        clip.track_id = destination_track.id
-        clip.auto_generated = False
+        self.move_clips({clip_id: (new_start, destination_track.id)})
         return clip
 
     def trim_clip(

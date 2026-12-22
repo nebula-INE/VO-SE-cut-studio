@@ -932,3 +932,86 @@ def test_editor_clears_timeline_clipboard_when_switching_projects(qapp):
     assert not editor.paste_button.isEnabled()
     editor.close()
     editor.deleteLater()
+
+def test_model_move_clips_expands_single_requested_group_member_atomically():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "scene", 2.0, start=1.0, asset_id="scene")
+    second = model.add_clip(audio.id, "audio", "music", 3.0, start=4.5, asset_id="music")
+    model.group_clips({first.id, second.id})
+
+    moved = model.move_clips({first.id: (6.0, None)})
+
+    assert {clip.id for clip in moved} == {first.id, second.id}
+    assert first.start == pytest.approx(6.0)
+    assert second.start == pytest.approx(9.5)
+    assert first.track_id == video.id
+    assert second.track_id == audio.id
+
+
+def test_model_move_clips_applies_one_track_row_offset_to_all_group_members():
+    model = TimelineModel.create_default()
+    video_2 = model.add_track("Video 2", "video")
+    video_3 = model.add_track("Video 3", "video")
+    video_4 = model.add_track("Video 4", "video")
+    first = model.add_clip(video_2.id, "video", "first", 1.0, start=1.0, asset_id="first")
+    second = model.add_clip(video_3.id, "video", "second", 1.0, start=3.0, asset_id="second")
+    model.group_clips({first.id, second.id})
+
+    moved = model.move_clips({first.id: (4.0, video_3.id)})
+
+    assert {clip.id for clip in moved} == {first.id, second.id}
+    assert first.track_id == video_3.id
+    assert second.track_id == video_4.id
+    assert first.start == pytest.approx(4.0)
+    assert second.start == pytest.approx(6.0)
+
+
+def test_model_move_clips_rejects_conflicting_group_offsets_without_mutation():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "scene", 2.0, start=1.0, asset_id="scene")
+    second = model.add_clip(audio.id, "audio", "music", 3.0, start=4.0, asset_id="music")
+    model.group_clips({first.id, second.id})
+    before = model.to_dict()
+
+    with pytest.raises(TimelineError, match="Grouped clips must move together"):
+        model.move_clips({
+            first.id: (2.0, video.id),
+            second.id: (6.0, audio.id),
+        })
+
+    assert model.to_dict() == before
+
+
+def test_model_move_clips_rejects_locked_group_member_without_partial_move():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "scene", 2.0, start=1.0, asset_id="scene")
+    second = model.add_clip(audio.id, "audio", "music", 3.0, start=4.0, asset_id="music")
+    model.group_clips({first.id, second.id})
+    audio.locked = True
+    before = model.to_dict()
+
+    with pytest.raises(TimelineError, match="Locked tracks cannot be moved"):
+        model.move_clips({first.id: (6.0, None)})
+
+    assert model.to_dict() == before
+
+
+def test_model_move_clip_moves_all_members_of_a_group():
+    model = TimelineModel.create_default()
+    video = next(track for track in model.tracks if track.kind == "video")
+    audio = next(track for track in model.tracks if track.kind == "audio")
+    first = model.add_clip(video.id, "video", "scene", 1.0, start=2.0, asset_id="scene")
+    second = model.add_clip(audio.id, "audio", "music", 1.0, start=7.0, asset_id="music")
+    model.group_clips({first.id, second.id})
+
+    moved = model.move_clip(first.id, 5.0, snap_seconds=None)
+
+    assert moved is first
+    assert first.start == pytest.approx(5.0)
+    assert second.start == pytest.approx(10.0)

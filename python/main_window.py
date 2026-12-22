@@ -23,7 +23,7 @@ import time
 import wave
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QObject, Signal, QTimer, QRunnable, QThreadPool
+from PySide6.QtCore import Qt, QObject, Signal, QTimer, QRunnable, QThreadPool, QStandardPaths
 from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -1583,6 +1583,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "プロジェクト保存エラー", str(exc))
             return False
         self._project_dirty = False
+        self._remove_autosave_file(self._scratch_autosave_path())
         self._persist_pending_generated_audio()
         self._refresh_window_title()
         self.statusBar().showMessage(f"保存しました: {saved_path}", 5000)
@@ -1608,6 +1609,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "プロジェクト保存エラー", str(exc))
             return False
         self._project_dirty = False
+        self._remove_autosave_file(self._scratch_autosave_path())
         self._persist_pending_generated_audio()
         self._refresh_window_title()
         self.statusBar().showMessage(f"保存しました: {saved_path}", 5000)
@@ -1620,6 +1622,72 @@ class MainWindow(QMainWindow):
                 path.unlink()
             except OSError:
                 pass
+
+    @staticmethod
+    def _scratch_autosave_path() -> Path:
+        """Return the stable per-user location for an unsaved-project snapshot."""
+        app_data = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppDataLocation
+        )
+        root = Path(app_data) if app_data else Path.home() / ".axral" / "cut-studio"
+        return root / "recovery" / "unsaved-project.autosave"
+
+    def restore_unsaved_project_recovery(self) -> bool:
+        """Offer recovery of a new project that had never been manually saved."""
+        recovery_path = self._scratch_autosave_path()
+        if not recovery_path.is_file():
+            return False
+        try:
+            project = ProjectDocument.load(recovery_path)
+            timeline_model = TimelineModel.from_dict(project.timeline)
+        except (OSError, ProjectError, TimelineError) as exc:
+            self._remove_autosave_file(recovery_path)
+            QMessageBox.warning(
+                self,
+                "未保存プロジェクトの復旧",
+                f"自動保存データを読み込めませんでした。破損した復旧ファイルを削除しました。\\n{exc}",
+            )
+            return False
+
+        answer = QMessageBox.question(
+            self,
+            "未保存プロジェクトの復旧",
+            "前回の起動時に保存されていなかった新規プロジェクトが見つかりました。\\n"
+            "自動保存データから復元しますか？\\n\\n"
+            "復元後は「プロジェクトを別名で保存」で保存先を指定してください。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self._remove_autosave_file(recovery_path)
+            self.statusBar().showMessage("未保存プロジェクトの復旧をスキップしました", 5000)
+            return False
+
+        # This snapshot is not itself the user's project file. Keep the recovered
+        # document unsaved so the next Ctrl+S opens Save As instead of overwriting
+        # the recovery file.
+        project.file_path = None
+        self._project = project
+        if not self.script_panel.load_script_data(project.script):
+            self.statusBar().showMessage("未保存プロジェクトを復旧できませんでした", 7000)
+            return False
+        self._active_timeline_video_clip_id = None
+        self._pending_generated_audio.clear()
+        self.timeline_panel.set_model(timeline_model)
+        self.timeline_audio.prune_removed_clips()
+        self.preview_panel.close_video()
+        self.timeline_panel.set_beat_grid_config(project.settings.get("beat_grid"))
+        self._refresh_project_browser()
+        self._update_clip_inspector("")
+        self._project_dirty = True
+        self._reset_timeline_lipsync_cache()
+        self._queue_timeline_lipsync_analysis()
+        self._refresh_window_title()
+        self.statusBar().showMessage(
+            "未保存プロジェクトを復旧しました。名前を付けて保存してください。",
+            8000,
+        )
+        return True
 
     def _confirm_discard_changes(self) -> bool:
         self._discard_pending = False
@@ -1664,6 +1732,7 @@ class MainWindow(QMainWindow):
             return
         if self._discard_pending:
             self._remove_autosave_file(previous_autosave)
+            self._remove_autosave_file(self._scratch_autosave_path())
         self._discard_pending = False
 
     def new_project(self) -> None:
@@ -1686,6 +1755,7 @@ class MainWindow(QMainWindow):
         self._update_clip_inspector("")
         if self._discard_pending:
             self._remove_autosave_file(previous_autosave)
+            self._remove_autosave_file(self._scratch_autosave_path())
         self._discard_pending = False
         self._project_dirty = False
         self._reset_timeline_lipsync_cache()
@@ -1759,6 +1829,7 @@ class MainWindow(QMainWindow):
                 previous_project_path != project.file_path or not recovered
             ):
                 self._remove_autosave_file(previous_autosave)
+            self._remove_autosave_file(self._scratch_autosave_path())
         self._discard_pending = False
         self._refresh_window_title()
         self.preview_panel.close_video()
@@ -4011,11 +4082,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"素材参照を削除しました: {asset.name}", 5000)
 
     def _autosave_project(self) -> None:
-        if not self._project_dirty or self._project.file_path is None:
+        if not self._project_dirty:
             return
         self._sync_project_script()
         try:
-            path = self._project.save_autosave()
+            if self._project.file_path is None:
+                path = self._project.save_autosave(self._scratch_autosave_path())
+            else:
+                path = self._project.save_autosave()
         except (OSError, ProjectError) as exc:
             self.statusBar().showMessage(f"自動保存に失敗しました: {exc}", 8000)
             return
@@ -4068,6 +4142,7 @@ class MainWindow(QMainWindow):
             return
         if self._discard_pending:
             self._remove_autosave_file(self._project.autosave_path)
+            self._remove_autosave_file(self._scratch_autosave_path())
             self._discard_pending = False
         self._autosave_timer.stop()
         self._save_workspace_layout()
@@ -4120,8 +4195,11 @@ def main() -> int:
         return 0
 
     app = QApplication(sys.argv)
+    app.setOrganizationName("Axral")
+    app.setApplicationName("Axral Cut Studio")
     apply_axral_theme(app)
     window = MainWindow()
+    window.restore_unsaved_project_recovery()
 
     # 起動時に動画パスが渡されていればそのまま読み込む
     if len(sys.argv) > 1:

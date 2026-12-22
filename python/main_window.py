@@ -1645,15 +1645,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "未保存プロジェクトの復旧",
-                f"自動保存データを読み込めませんでした。破損した復旧ファイルを削除しました。\\n{exc}",
+                f"自動保存データを読み込めませんでした。破損した復旧ファイルを削除しました。\n{exc}",
             )
             return False
 
         answer = QMessageBox.question(
             self,
             "未保存プロジェクトの復旧",
-            "前回の起動時に保存されていなかった新規プロジェクトが見つかりました。\\n"
-            "自動保存データから復元しますか？\\n\\n"
+            "前回の起動時に保存されていなかった新規プロジェクトが見つかりました。\n"
+            "自動保存データから復元しますか？\n\n"
             "復元後は「プロジェクトを別名で保存」で保存先を指定してください。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
@@ -2663,15 +2663,15 @@ class MainWindow(QMainWindow):
     def _on_timeline_audio_render_finished(self, result) -> None:
         self._finish_timeline_audio_render()
         summary = (
-            f"音声ミックスを書き出しました。\\n"
-            f"保存先: {result.output_path}\\n"
+            f"音声ミックスを書き出しました。\n"
+            f"保存先: {result.output_path}\n"
             f"長さ: {result.duration_seconds:.2f} 秒 / "
             f"サンプルレート: {result.sample_rate} Hz / "
             f"クリップ数: {result.audio_clip_count}"
         )
         if result.clipped_sample_count:
             summary += (
-                f"\\n\\n注意: {result.clipped_sample_count:,} サンプルが上限を超えたため、"
+                f"\n\n注意: {result.clipped_sample_count:,} サンプルが上限を超えたため、"
                 "出力時にクリップされました。クリップ音量を下げて再書き出ししてください。"
             )
             QMessageBox.warning(self, "音声ミックス完了（音割れの可能性）", summary)
@@ -2781,15 +2781,15 @@ class MainWindow(QMainWindow):
     def _on_timeline_audio_video_export_finished(self, result: dict) -> None:
         self._finish_timeline_audio_video_export()
         summary = (
-            "音声付きMP4を書き出しました。\\n"
-            f"保存先: {result['output_path']}\\n"
+            "音声付きMP4を書き出しました。\n"
+            f"保存先: {result['output_path']}\n"
             f"音声クリップ数: {result['audio_clip_count']} / "
-            f"ミックス長: {result['duration_seconds']:.2f} 秒\\n"
+            f"ミックス長: {result['duration_seconds']:.2f} 秒\n"
             "映像ストリームは再エンコードせずコピーし、音声をAACで統合しています。"
         )
         if result["clipped_sample_count"]:
             summary += (
-                f"\\n\\n注意: ミックス中に {result['clipped_sample_count']:,} サンプルが"
+                f"\n\n注意: ミックス中に {result['clipped_sample_count']:,} サンプルが"
                 "上限を超えました。音量を下げて再出力してください。"
             )
             QMessageBox.warning(self, "MP4書き出し完了（音割れの可能性）", summary)
@@ -2953,19 +2953,19 @@ class MainWindow(QMainWindow):
     def _on_timeline_full_video_export_finished(self, result: dict) -> None:
         self._finish_timeline_full_video_export()
         summary = (
-            "タイムライン全体をMP4に書き出しました。\\n"
-            f"保存先: {result['output_path']}\\n"
+            "タイムライン全体をMP4に書き出しました。\n"
+            f"保存先: {result['output_path']}\n"
             f"映像・静止画: {result['video_clip_count']} クリップ / "
             f"字幕: {result['subtitle_clip_count']} クリップ / "
             f"キャラクター: {result['character_clip_count']} クリップ / "
             f"モーション: {result['motion_clip_count']} クリップ / "
-            f"音声: {result['audio_clip_count']} クリップ\\n"
+            f"音声: {result['audio_clip_count']} クリップ\n"
             f"解像度: {result['width']}×{result['height']} / "
             f"{result['frame_rate']:g} fps / {result['duration_seconds']:.2f} 秒"
         )
         if result["clipped_sample_count"]:
             summary += (
-                f"\\n\\n注意: 音声ミックスで {result['clipped_sample_count']:,} "
+                f"\n\n注意: 音声ミックスで {result['clipped_sample_count']:,} "
                 "サンプルが上限を超えました。音量を下げて再出力してください。"
             )
             QMessageBox.warning(self, "MP4書き出し完了（音割れの可能性）", summary)

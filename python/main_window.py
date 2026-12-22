@@ -532,6 +532,9 @@ class MainWindow(QMainWindow):
         self.timeline_panel = TimelineEditorWidget(
             TimelineModel.create_default(), external_toolbar=True
         )
+        self.timeline_panel.set_clip_asset_validator(
+            lambda asset_id: self._project.get_asset(asset_id) is not None
+        )
         self.timeline_audio = TimelineAudioPlayback(
             lambda: self.timeline_panel.model,
             self._resolve_timeline_audio_asset,

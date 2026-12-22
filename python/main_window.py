@@ -2965,7 +2965,7 @@ class MainWindow(QMainWindow):
         )
         if result["clipped_sample_count"]:
             summary += (
-                f"\n\n注意: 音声ミックスで {result['clipped_sample_count']:,} "
+                f"\\n\\n注意: 音声ミックスで {result['clipped_sample_count']:,} "
                 "サンプルが上限を超えました。音量を下げて再出力してください。"
             )
             QMessageBox.warning(self, "MP4書き出し完了（音割れの可能性）", summary)

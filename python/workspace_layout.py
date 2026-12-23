@@ -2,8 +2,48 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QMainWindow
+from PySide6.QtWidgets import QDockWidget, QMainWindow
+
+
+_WORKSPACE_PRESETS = {
+    "editing": {
+        "visible_docks": frozenset({"project", "timeline", "inspector"}),
+        "active_dock": "inspector",
+    },
+    "script": {
+        "visible_docks": frozenset({"project", "timeline", "script"}),
+        "active_dock": "script",
+    },
+}
+_WORKSPACE_DOCK_NAMES = ("project", "timeline", "script", "inspector")
+
+
+def apply_workspace_preset(
+    docks: Mapping[str, QDockWidget],
+    preset: str,
+) -> None:
+    """Show the panels for a named workflow without changing their dock positions.
+
+    Unknown optional docks (for example the VRM preview) are left untouched.
+    The selected right-side panel is raised so tabified docks switch immediately.
+    """
+    if preset not in _WORKSPACE_PRESETS:
+        choices = ", ".join(sorted(_WORKSPACE_PRESETS))
+        raise ValueError(f"Unknown workspace preset {preset!r}; choose from: {choices}")
+
+    config = _WORKSPACE_PRESETS[preset]
+    visible_docks = config["visible_docks"]
+    for name in _WORKSPACE_DOCK_NAMES:
+        dock = docks.get(name)
+        if dock is not None:
+            dock.setVisible(name in visible_docks)
+
+    active_dock = docks.get(config["active_dock"])
+    if active_dock is not None:
+        active_dock.raise_()
 
 
 _ORGANIZATION = "Axral"

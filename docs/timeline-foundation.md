@@ -1,5 +1,18 @@
 # Timeline editing and automatic lip-sync
 
+## Workspace presets
+
+The **表示 → 作業スペース** menu switches the main panels without moving or
+resetting the user's dock arrangement:
+
+- **動画編集** shows the project/media bin, timeline, and clip inspector.
+- **台本制作** shows the project/media bin, timeline, and script editor.
+- Use **Ctrl+Alt+1** and **Ctrl+Alt+2** for the same switches. The right-side
+  inspector and script editor share a tab group, so each preset activates the
+  relevant tab and hides the other panel.
+- The VRM preview and any other optional panels are left as they were. The
+  separate **F11** viewer-focus mode remains available for preview-only work.
+
 ## Timeline editing foundation
 
 - Clip moves and trims snap to the project frame rate by default. Beat-grid snapping replaces frame quantization when enabled; nearby playhead and visible clip edges can then magnetically override that grid only inside the on-screen capture tolerance. This keeps beat alignment predictable without sacrificing precise joins.

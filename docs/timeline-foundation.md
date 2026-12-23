@@ -21,7 +21,7 @@ The preview and timeline transport share one time mapping. Scrubbing the timelin
 
 ## Autosave and recovery
 
-Dirty saved projects are checkpointed every 10 seconds to an atomic .autosave file. The file and its containing directory are flushed where the platform supports it. On reopening, a newer recovery file is offered only when it belongs to the same project ID; a stale autosave from another project is ignored. Manual saves remove the recovery snapshot after the project file is safely replaced.
+Dirty saved projects are checkpointed every 10 seconds beside the project file as an atomic .autosave file. New projects that have not been manually saved yet use a stable per-user application-data recovery file, so the first editing session is protected too. On startup, the app offers to restore that scratch project; accepting restores it as an unsaved document that must be saved with Save As. Declining removes the scratch snapshot. Saved-project recovery is offered only when the autosave belongs to the same project ID and is newer than the project file. The file and its containing directory are flushed where the platform supports it, and manual saves remove the recovery snapshot after the project file is safely replaced.
 
 ## Automatic lip-sync preview
 

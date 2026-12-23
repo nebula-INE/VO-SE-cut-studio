@@ -335,11 +335,23 @@ class ProjectDocument:
             raise ProjectError(f"Could not copy project assets during Save As: {exc}") from exc
         return copied
 
-    def save_autosave(self) -> Path:
-        if self.file_path is None:
-            raise ProjectError("Save the project once before enabling autosave")
-        destination = self.autosave_path
-        assert destination is not None
+    def save_autosave(self, path: str | Path | None = None) -> Path:
+        """Write an atomic recovery snapshot.
+
+        Saved projects default to a sidecar autosave. Unsaved projects may pass
+        an application-managed recovery path so work survives before the first
+        manual save.
+        """
+        destination = (
+            Path(path).expanduser()
+            if path is not None
+            else self.autosave_path
+        )
+        if destination is None:
+            raise ProjectError(
+                "Choose an autosave destination before saving an unsaved project"
+            )
+        destination = destination.resolve()
         destination.parent.mkdir(parents=True, exist_ok=True)
         self.updated_at = _utc_now()
         self._write_atomic(destination)

@@ -394,6 +394,29 @@ def test_discard_autosave_without_saved_project_is_a_noop():
 
 
 
+def test_unsaved_project_can_write_recovery_snapshot_to_explicit_path(tmp_path):
+    project = ProjectDocument.create("Scratch recovery")
+    project.script = {"speakers": [], "lines": [{"text": "recover me"}]}
+    recovery_path = tmp_path / "unsaved-project.autosave"
+
+    saved_path = project.save_autosave(recovery_path)
+
+    assert saved_path == recovery_path.resolve()
+    assert project.file_path is None
+    recovered = ProjectDocument.load(saved_path)
+    assert recovered.name == "Scratch recovery"
+    assert recovered.script["lines"][0]["text"] == "recover me"
+    # The application deliberately clears this runtime path after loading.
+    recovered.file_path = None
+    assert recovered.file_path is None
+
+
+def test_unsaved_project_autosave_requires_an_explicit_destination():
+    project = ProjectDocument.create("Scratch")
+    with pytest.raises(ProjectError, match="autosave destination"):
+        project.save_autosave()
+
+
 def test_newer_autosave_from_a_different_project_is_ignored(tmp_path):
     path = tmp_path / "replacement.auralproj"
     current = ProjectDocument.create("Current")

@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from axral_theme import apply_axral_theme
 from workspace_focus import ViewerFocusController
 from workspace_layout import (
+    apply_workspace_preset as apply_saved_workspace_preset,
     clear_workspace_layout as clear_saved_workspace_layout,
     restore_workspace_layout as restore_saved_workspace_layout,
     save_workspace_layout as save_saved_workspace_layout,
@@ -920,8 +921,39 @@ class MainWindow(QMainWindow):
                 mode_group.addAction(action)
 
         view_menu.addSeparator()
+        workspace_menu = view_menu.addMenu("作業スペース")
+        for label, preset, shortcut in (
+            ("動画編集", "editing", "Ctrl+Alt+1"),
+            ("台本制作", "script", "Ctrl+Alt+2"),
+        ):
+            action = workspace_menu.addAction(label)
+            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            action.setToolTip(f"{label}向けにパネル表示を切り替えます ({shortcut})")
+            action.triggered.connect(
+                lambda _checked=False, name=preset: self._apply_workspace_preset(name)
+            )
+            self.addAction(action)
+
+        view_menu.addSeparator()
         reset_layout_action = view_menu.addAction("ウィンドウ配置を初期状態に戻す")
         reset_layout_action.triggered.connect(self.reset_workspace_layout)
+
+    def _apply_workspace_preset(self, preset: str) -> None:
+        """Switch between focused editing and script-production panel sets."""
+        if self._viewer_focus_action.isChecked():
+            self._viewer_focus_action.setChecked(False)
+        apply_saved_workspace_preset(
+            {
+                "project": self.project_dock,
+                "timeline": self.timeline_dock,
+                "script": self.script_dock,
+                "inspector": self.inspector_dock,
+            },
+            preset,
+        )
+        label = "動画編集" if preset == "editing" else "台本制作"
+        self.statusBar().showMessage(f"{label}ワークスペースに切り替えました", 3000)
 
     def _apply_default_workspace_layout(self) -> None:
         """Restore the standard editing layout used on a first launch."""
